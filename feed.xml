@@ -8,6 +8,14 @@
   <atom:link href="https://xiongyanjun.github.io/feed.xml" rel="self" type="application/rss+xml" />
 
   <item>
+    <title>Harness 设计：给模型更强的能力，还是更大的自由？</title>
+    <link>https://xiongyanjun.github.io/posts/harness-design.html</link>
+    <guid isPermaLink="true">https://xiongyanjun.github.io/posts/harness-design.html</guid>
+    <pubDate>Sat, 05 Dec 2026 01:00:00 GMT</pubDate>
+    <category>工程与思辨</category>
+    <description>加工具、加权限、加校验，和放手让模型自己干，看起来是两条路。这篇讲我为什么认为它们问错了问题——harness 真正设计的不是信任，而是犯错的代价。</description>
+  </item>
+  <item>
     <title>当写代码不再是瓶颈</title>
     <link>https://xiongyanjun.github.io/posts/when-writing-code-stops-being-the-bottleneck.html</link>
     <guid isPermaLink="true">https://xiongyanjun.github.io/posts/when-writing-code-stops-being-the-bottleneck.html</guid>
@@ -158,14 +166,6 @@
     <pubDate>Sun, 30 Mar 2025 01:00:00 GMT</pubDate>
     <category>运行时与性能</category>
     <description>压测跑十分钟得到的数字，和线上跑一整天得到的数字不是同一件事。解释执行、C1、C2 三个阶段的表现差异很大。</description>
-  </item>
-  <item>
-    <title>一次 Full GC 排查：从 GC 日志到堆转储</title>
-    <link>https://xiongyanjun.github.io/posts/full-gc-investigation.html</link>
-    <guid isPermaLink="true">https://xiongyanjun.github.io/posts/full-gc-investigation.html</guid>
-    <pubDate>Sun, 23 Feb 2025 01:00:00 GMT</pubDate>
-    <category>运行时与性能</category>
-    <description>服务每两天一次 Full GC，每次停顿一秒多。真正有用的线索不是“GC 很频繁”，而是“GC 之后老年代的水位还在涨”。</description>
   </item>
 </channel>
 </rss>

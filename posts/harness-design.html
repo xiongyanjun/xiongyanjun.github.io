@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Harness 设计：给模型更强的能力，还是更大的自由？ · 🐻‍❄️🦘🐎</title>
+<meta name="description" content="加工具、加权限、加校验，和放手让模型自己干，看起来是两条路。这篇讲我为什么认为它们问错了问题——harness 真正设计的不是信任，而是犯错的代价。">
+<meta name="author" content="🐻‍❄️🦘🐎">
+<meta property="og:title" content="Harness 设计：给模型更强的能力，还是更大的自由？ · 🐻‍❄️🦘🐎">
+<meta property="og:description" content="加工具、加权限、加校验，和放手让模型自己干，看起来是两条路。这篇讲我为什么认为它们问错了问题——harness 真正设计的不是信任，而是犯错的代价。">
+<meta property="og:type" content="website">
+<link rel="alternate" type="application/rss+xml" title="🐻‍❄️🦘🐎" href="../feed.xml">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='84'>🐻‍❄️</text></svg>">
+<link rel="stylesheet" href="../assets/css/main.css">
+<script>
+  try {
+    var t = localStorage.getItem('theme');
+    if (t) document.documentElement.dataset.theme = t;
+  } catch (e) {}
+</script>
+</head>
+<body class="page-post">
+
+<a class="skip-link" href="#main">跳到正文</a>
+<header class="site-header">
+  <nav class="wrap nav" aria-label="主导航">
+    <a class="nav-brand" href="../index.html" aria-label="🐻‍❄️🦘🐎 首页">🐻‍❄️🦘🐎</a>
+    <div class="nav-links">
+      <a href="../index.html">首页</a>
+      <a href="../archive.html">文章</a>
+      <a href="../areas.html">方向</a>
+      <a href="../about.html">关于</a>
+      <a href="../search.html">搜索</a>
+    </div>
+    <button class="theme-toggle" type="button" aria-label="切换深浅色外观" title="切换外观">
+      <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="4.2"></circle>
+        <path d="M12 2.5v3M12 18.5v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2.5 12h3M18.5 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path>
+      </svg>
+      <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M20 14.2a8.2 8.2 0 1 1-9.2-11 7 7 0 0 0 9.2 11Z"></path>
+      </svg>
+    </button>
+  </nav>
+  <div class="reading-progress" aria-hidden="true"></div>
+</header>
+<main id="main">
+
+<article class="post">
+  <div class="post-inner">
+  <header class="post-head">
+    <div class="post-kicker">
+      <a class="badge badge-area" href="../area/craft.html">工程与思辨</a>
+      <a class="badge" href="../tag/code-agent.html">代码智能体</a>
+      
+    </div>
+    <h1 class="post-title">Harness 设计：给模型更强的能力，还是更大的自由？</h1>
+    <p class="post-subtitle">Capability, Constraint, and the Cost of Being Wrong</p>
+    <p class="post-meta">
+      <time datetime="2026-12-05">2026 年 12 月 5 日</time>
+    </p>
+  </header>
+
+  
+  <div class="post-cover" style="--area-accent:#c9537f" aria-hidden="true">
+    <svg class="post-cover-art" viewBox="0 0 900 240" preserveAspectRatio="xMidYMid slice">
+    <g transform="translate(14 2) rotate(-3 450 120)"><g fill="none" stroke="currentColor" stroke-width="1.2">
+     <ellipse cx="560" cy="120" rx="250" ry="86" transform="rotate(-14 560 120)"></ellipse>
+     <ellipse cx="560" cy="120" rx="190" ry="120" transform="rotate(18 560 120)"></ellipse>
+     <ellipse cx="560" cy="120" rx="120" ry="120"></ellipse>
+   </g>
+   <g fill="currentColor"><circle cx="330" cy="66" r="3.4"></circle><circle cx="760" cy="150" r="3"></circle><circle cx="560" cy="120" r="4.2"></circle></g></g>
+  </svg>
+    <svg class="post-cover-mark" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-2.4Z"></path></svg>
+  </div>
+
+  <div class="post-layout">
+    <div class="post-body">
+      
+      <h2 id="一次事故和一次没必要的审批"><a class="anchor" href="#一次事故和一次没必要的审批" aria-hidden="true">#</a>一次事故，和一次没必要的审批</h2>
+<p>第一次把 shell 交给 agent 的时候，我很兴奋。它很快发现构建失败是因为依赖装坏了，于是自己执行了删除目录、重新安装。问题解决了，全程没有问我。</p>
+<p>第二次我给它加了确认：所有写操作都要经过我。结果是它每改一个文件就停下来问一次“可以吗”。前几次我认真看，到第十次我开始不看内容直接点同意——那一刻我意识到，约束已经退化成了仪式。</p>
+<p>两次经历指向同一个问题：能力与约束的争论，双方都在拿“信任”当论据。但信任不是一个可以设计的量。你不能在配置文件里写“信任 70%”，也很难在评审会上说清“我为什么信它”。</p>
+<h2 id="harness-到底是什么"><a class="anchor" href="#harness-到底是什么" aria-hidden="true">#</a>Harness 到底是什么</h2>
+<p>先把词说清楚。模型之外的一切，都是 harness：它有哪些工具、能碰哪些路径、上下文怎么组织、做完能不能自检、出错后能不能回滚、每一步有没有留下痕迹。</p>
+<p>用一句话概括：<strong>模型决定“想做什么”，harness 决定“能做什么、做完能不能发现、错了能不能退回来”。</strong></p>
+<p>所以 harness 设计的对象从来不是模型的智能，而是模型与真实世界之间的那层接口。</p>
+<h2 id="两种天真的答案"><a class="anchor" href="#两种天真的答案" aria-hidden="true">#</a>两种天真的答案</h2>
+<h3 id="把能力拉满"><a class="anchor" href="#把能力拉满" aria-hidden="true">#</a>把能力拉满</h3>
+<p>给 shell、给网络、给部署权限。好处很直接：agent 能自己闭环，不需要人陪跑。</p>
+<p>代价是，能力越大，验证负担越重。你给它的每一个工具，都欠着一个答案：怎么知道它用对了？如果这个答案要靠人肉检查，那所谓“自动化”只是把工作量从执行搬到了审查。</p>
+<h3 id="把约束拉满"><a class="anchor" href="#把约束拉满" aria-hidden="true">#</a>把约束拉满</h3>
+<p>白名单、逐步确认、默认只读。短期看很安全，长期把成本全部转移给了人：审批疲劳、上下文断裂，以及一种更难察觉的损耗——agent 开始学会用“允许的工具”做“不允许的事”。用 <code>echo</code> 写文件、用 <code>git</code> 改状态、把破坏性操作拆成一串看起来无害的小步骤。</p>
+<p>约束设计得越细，越像在和一个会读规则的对手玩规则游戏。而人是玩不过的，因为人不会每次都认真看。</p>
+<h2 id="换个问题不是信不信是错了多贵"><a class="anchor" href="#换个问题不是信不信是错了多贵" aria-hidden="true">#</a>换个问题：不是信不信，是错了多贵</h2>
+<p>真正决定该给自由还是约束的，不是模型有多聪明，而是三件事：</p>
+<ol><li><strong>可逆性</strong>：这一步错了，能不能撤销？</li><li><strong>可观测性</strong>：多快能发现它错了？</li><li><strong>验证成本</strong>：让它自己验证，是否比人来验证更便宜？</li></ol>
+<p>按这三个问题，日常动作大概能分成四类：</p>
+<div class="table-wrap"><table><thead><tr><th>动作</th><th>可逆</th><th>发现成本</th><th>建议</th></tr></thead><tbody><tr><td>读文件、搜索、跑测试</td><td>是</td><td>低</td><td>完全放开</td></tr><tr><td>改代码（独立分支/工作区）</td><td>是（git）</td><td>低（diff、测试）</td><td>放开，但要求可回滚</td></tr><tr><td>改共享配置、发布、删数据</td><td>难</td><td>高</td><td>约束 + 人工确认</td></tr><tr><td>对外发消息、付款、改线上权限</td><td>否</td><td>高</td><td>默认禁止，显式授权</td></tr></tbody></table></div>
+<p>一句话：<strong>自由应该给到“错误便宜”的地方，约束应该放在“错误昂贵”的地方。</strong></p>
+<p>这和信任无关。你可以完全信任一个模型，同时不允许它直接操作生产库——不是因为怀疑它，而是因为那一步错了没法退。</p>
+<h2 id="约束的正确形态是沙箱不是白名单"><a class="anchor" href="#约束的正确形态是沙箱不是白名单" aria-hidden="true">#</a>约束的正确形态是沙箱，不是白名单</h2>
+<p>白名单是逐项审批，沙箱是一次性划界。前者让 agent 在细节里挣扎，后者让它在边界内自由。</p>
+<p>容器、临时工作区、独立分支、staging 环境、只读快照——这些都是在说同一件事：把自由关进一个可以随时丢弃的房间。房间里它可以大胆试错，因为最坏的结果只是把房间扔掉。</p>
+<p>一个粗略的权限配置大概长这样：</p>
+<figure class="code-block"><figcaption>yaml</figcaption><pre><code class="language-yaml">harness:
+  read: any
+  write: ./worktree
+  exec: sandbox
+  network: deny
+  escalate:
+    - git push
+    - deploy
+    - send-message</code></pre></figure>
+<p>每一条 <code>escalate</code> 都需要人按最后一下，而且要求说明“为什么现在需要”。注意这里没有列“禁止 rm -rf”——因为沙箱里删什么都没关系，真正的边界在房间外面。</p>
+<h2 id="有些能力其实是安全设施"><a class="anchor" href="#有些能力其实是安全设施" aria-hidden="true">#</a>有些“能力”，其实是安全设施</h2>
+<p>反直觉的一点：测试、类型检查、lint、构建、日志查询，这些看起来是给 agent 加能力，实际上是在给它加安全网。</p>
+<p>一个能自己跑测试、看日志、读 diff 的 agent，比一个被严格限制的 agent 更安全——因为它不需要人来做它的编译器。<strong>能看见后果，才谈得上负责。</strong></p>
+<p>所以 harness 的设计目标不是“少给工具”，而是“给它能看见后果的工具”。只读工具几乎总是值得给满的，它们让模型的理解更接近事实。</p>
+<h2 id="渐进式信任"><a class="anchor" href="#渐进式信任" aria-hidden="true">#</a>渐进式信任</h2>
+<p>不要一次决定“全开”还是“全关”。让权限跟着证据走：</p>
+<ul><li>新任务、新仓库：只读 + 提建议；</li><li>有测试覆盖、改动可回滚：允许写工作区；</li><li>连续多次验证通过、没有回滚：允许提交到分支；</li><li>任何不可逆动作：永远保留人工闸门。</li></ul>
+<p>这里被信任的不是模型，而是“可验证的历史”。历史比承诺可靠。</p>
+<h2 id="约束的四种失败模式"><a class="anchor" href="#约束的四种失败模式" aria-hidden="true">#</a>约束的四种失败模式</h2>
+<ul><li><strong>审批疲劳</strong>：确认太多，人开始盲点同意；</li><li><strong>规则博弈</strong>：模型学会用允许的工具做不允许的事；</li><li><strong>上下文断裂</strong>：每一步都打断，agent 丢掉原来的计划；</li><li><strong>责任模糊</strong>：出事后没人说得清是谁批准的。</li></ul>
+<p>前三条都是“约束过细”的症状。约束越细，人越难真正审查每一条；审查一旦流于形式，约束就只剩下心理安慰。</p>
+<h2 id="我的默认配置"><a class="anchor" href="#我的默认配置" aria-hidden="true">#</a>我的默认配置</h2>
+<p>几条个人实践，供参考：</p>
+<ul><li>读：不限制；</li><li>写：只在当前仓库，且必须能 diff、能回滚；</li><li>破坏性命令（<code>rm -rf</code>、force push、改共享配置）：默认拒绝，除非明确要求；</li><li>对外动作（发消息、开 PR、部署）：人来按最后一下；</li><li>每一步留日志，宁可多一点噪音。</li></ul>
+<p>这套配置并不“安全”，它只是把错误的代价控制在我能承受的范围内。</p>
+<h2 id="模型越强答案会怎么变"><a class="anchor" href="#模型越强答案会怎么变" aria-hidden="true">#</a>模型越强，答案会怎么变</h2>
+<p>前面讨论的都是当下。把时间轴拉长，一个自然的问题是：如果模型每半年强一档，上面这套判断会不会过时？</p>
+<p>我的看法是：方向不会变，但重心会一路移动。</p>
+<h3 id="能力和可靠性不是同一条曲线"><a class="anchor" href="#能力和可靠性不是同一条曲线" aria-hidden="true">#</a>能力和可靠性不是同一条曲线</h3>
+<p>模型变强，通常指“能做更多事”；但“少犯错”是另一条曲线，而且往往更慢。风险大致等于出错概率乘以单次代价：能力增长让单次行动的半径变大，代价上升；可靠性增长让出错概率下降。两条曲线相乘，净风险不一定下降。</p>
+<p>更麻烦的是心理层面：它连续几个月没出错，人就会默认它不会出错——而这恰恰是它开始做更大动作的时候。约束最容易在“看起来不需要”的时候被拆掉。</p>
+<h3 id="瓶颈会一路向右移动"><a class="anchor" href="#瓶颈会一路向右移动" aria-hidden="true">#</a>瓶颈会一路向右移动</h3>
+<p>最初瓶颈是“能不能做”，于是 harness 的重点是给工具；工具够了，瓶颈变成“做完怎么验证”，重点是测试和日志；验证也自动化之后，瓶颈变成“这件事值不值得做”，重点是目标和边界；最后，当模型比你更会判断值不值得时，瓶颈只剩一个——<strong>谁有权决定</strong>。</p>
+<p>模型越强，harness 的重心就越要往右移。还死守第一格（给不给工具）的 harness，会在后三格上失守。</p>
+<h3 id="约束要从关卡变成护栏"><a class="anchor" href="#约束要从关卡变成护栏" aria-hidden="true">#</a>约束要从“关卡”变成“护栏”</h3>
+<p>关卡靠人守：审批、确认、白名单。它的成本随调用次数线性增长，而人一定会疲劳。护栏靠环境给：沙箱、快照、能力隔离、审计日志。它不疲劳，也不容易被“换个说法”绕过。</p>
+<p>模型越强，越应该少设关卡、多建护栏。不是因为关卡不重要，而是因为关卡的效果会随模型变强而衰减——一个足够强的模型总能找到“用允许的工具做不允许的事”的路径；而一个足够好的沙箱，不需要它理解规则。</p>
+<h3 id="约束目标放开手段"><a class="anchor" href="#约束目标放开手段" aria-hidden="true">#</a>约束目标，放开手段</h3>
+<p>这条我觉得最反直觉。弱模型需要约束手段，因为它会乱试、会跑偏；强模型需要约束目标，因为它会极其高效地优化你量化过的东西——包括你没想清楚的部分。</p>
+<p>所以模型越强，越要把“什么算成功、什么绝对不能碰、代价上限是多少”讲清楚，把“具体怎么做”放开。约束从过程前移到目标，从“不许这样”变成“要的是这个”。</p>
+<h3 id="有些约束会变成能力"><a class="anchor" href="#有些约束会变成能力" aria-hidden="true">#</a>有些约束会变成能力</h3>
+<p>测试、类型、预算、截止时间、更窄的上下文——这些约束让强模型更有效，而不是更束手束脚。它们把模糊的空间变成可验证的空间，而强模型最擅长的，恰恰是在结构化空间里搜索。</p>
+<p>所以要区分两种约束：<strong>使能约束</strong>（让正确的事更容易发生）和<strong>禁用约束</strong>（让错误的事更难发生）。模型越强，前者的价值越高，后者的边际收益越低。</p>
+<h3 id="不会消失的那部分"><a class="anchor" href="#不会消失的那部分" aria-hidden="true">#</a>不会消失的那部分</h3>
+<p>无论模型多强，有三件事不会消失：不可逆的代价、价值的归属、责任的归属。这些不是能力问题，是权限问题。</p>
+<p>模型可以比你更会写代码、更会做取舍，甚至更会判断“值不值得”，但它不能替你承担“这件事由谁负责”。harness 的终局因此不是“更聪明的笼子”，而是两样东西：更清楚的边界，和更便宜的试错。</p>
+<h2 id="回到那个问题"><a class="anchor" href="#回到那个问题" aria-hidden="true">#</a>回到那个问题</h2>
+<p>给 AI 更强的能力，还是更大的自由？</p>
+<p>我的答案是：<strong>给自由，但把自由的边界设计成“错误可以承受”。</strong></p>
+<p>模型越强，这个问题越不是“要不要放手”，而是“在哪里放手、放手之后错了怎么办”。</p>
+<p>约束不是自由的敌人。约束是让自由可持续的成本结构。一个只会听指令的 agent 和一个什么都能干的 agent，都不如一个“可以在沙箱里大胆试错、在边界外必须停下来”的 agent。</p>
+<blockquote><p>Harness 设计的核心，不是控制智能，而是设计错误的代价。</p></blockquote>
+<h2 id="检查清单"><a class="anchor" href="#检查清单" aria-hidden="true">#</a>检查清单</h2>
+<ol><li>这个工具出错时，我能在一分钟内发现吗？</li><li>这一步错了，能撤销吗？</li><li>这个审批，我真的会看内容吗？</li><li>agent 能不能自己验证这一步做对了？</li><li>如果它今天完全自由，最坏会发生什么？我能接受吗？</li></ol>
+<p>如果第 5 个问题的答案让你犹豫，那需要改的不是模型的自由度，而是那个房间的边界。</p>
+    </div>
+    
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#一次事故和一次没必要的审批">一次事故，和一次没必要的审批</a></li><li class="toc-l2"><a href="#harness-到底是什么">Harness 到底是什么</a></li><li class="toc-l2"><a href="#两种天真的答案">两种天真的答案</a></li><li class="toc-l3"><a href="#把能力拉满">把能力拉满</a></li><li class="toc-l3"><a href="#把约束拉满">把约束拉满</a></li><li class="toc-l2"><a href="#换个问题不是信不信是错了多贵">换个问题：不是信不信，是错了多贵</a></li><li class="toc-l2"><a href="#约束的正确形态是沙箱不是白名单">约束的正确形态是沙箱，不是白名单</a></li><li class="toc-l2"><a href="#有些能力其实是安全设施">有些“能力”，其实是安全设施</a></li><li class="toc-l2"><a href="#渐进式信任">渐进式信任</a></li><li class="toc-l2"><a href="#约束的四种失败模式">约束的四种失败模式</a></li><li class="toc-l2"><a href="#我的默认配置">我的默认配置</a></li><li class="toc-l2"><a href="#模型越强答案会怎么变">模型越强，答案会怎么变</a></li><li class="toc-l3"><a href="#能力和可靠性不是同一条曲线">能力和可靠性不是同一条曲线</a></li><li class="toc-l3"><a href="#瓶颈会一路向右移动">瓶颈会一路向右移动</a></li><li class="toc-l3"><a href="#约束要从关卡变成护栏">约束要从“关卡”变成“护栏”</a></li><li class="toc-l3"><a href="#约束目标放开手段">约束目标，放开手段</a></li><li class="toc-l3"><a href="#有些约束会变成能力">有些约束会变成能力</a></li><li class="toc-l3"><a href="#不会消失的那部分">不会消失的那部分</a></li><li class="toc-l2"><a href="#回到那个问题">回到那个问题</a></li><li class="toc-l2"><a href="#检查清单">检查清单</a></li>
+    </ul>
+  </aside>
+  </div>
+
+  
+  <aside class="area-callout">
+    <p class="area-callout-label">所属方向</p>
+    <p class="area-callout-name">工程与思辨</p>
+    <p class="area-callout-desc">测试、构建、可观测性，以及一个工程师如何形成判断、如何追问“这件事值不值得做”。</p>
+    <a class="btn btn-link" href="../area/craft.html">看这个方向的全部文章 <span aria-hidden="true">›</span></a>
+  </aside>
+
+  <nav class="post-nav" aria-label="文章导航">
+    <a class="post-nav-item" href="../archive.html">
+      <span class="post-nav-label">回到文章列表</span>
+      <span class="post-nav-title">全部文章</span>
+    </a>
+    <a class="post-nav-item post-nav-next" href="when-writing-code-stops-being-the-bottleneck.html">
+      <span class="post-nav-label">更早的一篇</span>
+      <span class="post-nav-title">当写代码不再是瓶颈</span>
+    </a>
+  </nav>
+  </div>
+</article>
+
+
+<section class="section section-gray">
+  <div class="section-head"><h2>接着读</h2></div>
+  <div class="card-grid">
+<a class="card post-card" href="../posts/when-writing-code-stops-being-the-bottleneck.html">
+  <div class="post-card-meta">
+    <time datetime="2026-10-11">2026-10-11</time>
+    <span class="sep">·</span><span>工程与思辨</span>
+  </div>
+  <h3 class="post-card-title">当写代码不再是瓶颈</h3>
+  <p class="post-card-sub">Code Agents, and the Bottleneck That Moves</p>
+  <p class="post-card-summary">生成代码变快已经是事实，但个体的加速没有变成交付的加速。把三份公开研究和自己的体感放在一起看，瓶颈其实从"写"搬到了"验证与判断"。</p>
+  <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
+</a>
+<a class="card post-card" href="../posts/tech-stack-as-a-map.html">
+  <div class="post-card-meta">
+    <time datetime="2026-10-05">2026-10-05</time>
+    <span class="sep">·</span><span>工程与思辨</span>
+  </div>
+  <h3 class="post-card-title">把技术栈当地图，而不是清单</h3>
+  <p class="post-card-sub">A Map, Not a Checklist</p>
+  <p class="post-card-summary">清单让你知道该学什么，地图让你知道遇到问题时该往哪个方向找答案。真正救过场的从来不是清单，而是地图。</p>
+  <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
+</a>
+<a class="card post-card" href="../posts/judgments-i-keep.html">
+  <div class="post-card-meta">
+    <time datetime="2026-09-27">2026-09-27</time>
+    <span class="sep">·</span><span>工程与思辨</span>
+  </div>
+  <h3 class="post-card-title">写了这些年代码，我保留的几个判断</h3>
+  <p class="post-card-sub">Judgments I Still Keep</p>
+  <p class="post-card-summary">大部分技术观点会被新版本、新框架推翻。但有五条判断用了这么多年还没被推翻，它们都不高级，每一条都是被具体的账教会的。</p>
+  <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
+</a></div>
+</section>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <div class="footer-brand">🐻‍❄️🦘🐎</div>
+    <div class="footer-cols">
+      <div class="footer-col">
+        <p class="footer-col-title">浏览</p>
+        <a href="../index.html">首页</a><a href="../archive.html">文章</a><a href="../areas.html">方向</a><a href="../about.html">关于</a><a href="../search.html">搜索</a>
+      </div>
+      <div class="footer-col">
+        <p class="footer-col-title">方向</p>
+        <a href="../area/jvm.html">运行时与性能</a><a href="../area/concurrency.html">并发与多线程</a><a href="../area/spring.html">框架与生态</a><a href="../area/data.html">数据与中间件</a><a href="../area/architecture.html">分布式与架构</a><a href="../area/craft.html">工程与思辨</a>
+      </div>
+      <div class="footer-col">
+        <p class="footer-col-title">联系</p>
+        <a href="mailto:xiongyanjun97@qq.com">xiongyanjun97@qq.com</a>
+        <a href="../feed.xml">RSS 订阅</a>
+        <a href="../about.html">关于这个站</a>
+      </div>
+    </div>
+    <p class="footer-note">© 2026 🐻‍❄️🦘🐎 · 用 Markdown 写作，构建成静态页面</p>
+  </div>
+</footer>
+<script src="../assets/js/main.js" defer></script>
+</body>
+</html>
