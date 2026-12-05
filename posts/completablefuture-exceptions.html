@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/concurrency.html">并发与多线程</a>
       <a class="badge" href="../tag/concurrency.html">并发</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">CompletableFuture 的异常处理陷阱</h1>
     <p class="post-subtitle">Exception Handling in CompletableFuture</p>
@@ -56,12 +56,68 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p>一次批量任务里，三分之一的记录静默丢失，日志干净得像什么都没发生。原因是 <code>thenApply</code> 里抛出的异常没有落到任何 <code>exceptionally</code> 分支。这篇按“异常去哪了”梳理 API 的行为差异。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li><code>thenApply</code> / <code>thenCompose</code> / <code>handle</code> / <code>whenComplete</code> 在异常传播上有什么不同？</li><li>怎样为整条异步链路设置兜底，而不是给每一步都加 try-catch？</li><li>自定义线程池和默认 <code>ForkJoinPool.commonPool()</code> 混用会带来什么问题？</li></ul>
+<h2 id="异常被存在-future-里而不是被抛出"><a class="anchor" href="#异常被存在-future-里而不是被抛出" aria-hidden="true">#</a>异常被存在 Future 里，而不是被抛出</h2>
+<p><code>CompletableFuture</code> 的异常不会主动冒泡。它被包装成 <code>CompletionException</code>，存进 future 的结果里，只有在你调用 <code>get()</code>、<code>join()</code>，或者链路上有处理节点时才会出现。</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">CompletableFuture.supplyAsync(() -&gt; {
+    throw new IllegalStateException("boom");
+});
+// 没有 get，没有 exceptionally：异常就此消失</code></pre></figure>
+<p>这就是“静默丢失”的根源。异步任务的异常需要一个<strong>终点</strong>来接，否则它只是躺在某个对象里，等 GC 回收。</p>
+<h2 id="四个-api-的差别"><a class="anchor" href="#四个-api-的差别" aria-hidden="true">#</a>四个 API 的差别</h2>
+<div class="table-wrap"><table><thead><tr><th>方法</th><th>是否收到正常结果</th><th>是否收到异常</th><th>返回值</th></tr></thead><tbody><tr><td><code>thenApply</code></td><td>是</td><td>否（异常直接穿透）</td><td>新值</td></tr><tr><td><code>thenCompose</code></td><td>是</td><td>否（异常直接穿透）</td><td>新 Future</td></tr><tr><td><code>handle</code></td><td>是</td><td>是</td><td>新值（可恢复）</td></tr><tr><td><code>whenComplete</code></td><td>是</td><td>是</td><td>原结果/原异常（不改变）</td></tr><tr><td><code>exceptionally</code></td><td>否</td><td>是</td><td>兜底值</td></tr></tbody></table></div>
+<p>三个容易踩的点：</p>
+<p><strong><code>thenApply</code> 不处理异常，只传递。</strong> 上游失败时，下游的 <code>thenApply</code> 根本不会执行，异常继续往下游传。所以你在每一步加 <code>try-catch</code> 是没用的——它压根没被调用。</p>
+<p><strong><code>whenComplete</code> 不会吞掉异常。</strong> 它做观测（记日志、打点）很合适，但如果里面不重新抛出，异常仍然会继续传播；它不会把失败变成成功。</p>
+<p><strong><code>handle</code> 会吞掉异常。</strong> 只要 <code>handle</code> 正常返回一个值，后续链路就认为成功了。这既是恢复能力，也是风险：一不小心就把失败“洗白”了。</p>
+<h2 id="给整条链路设一个兜底"><a class="anchor" href="#给整条链路设一个兜底" aria-hidden="true">#</a>给整条链路设一个兜底</h2>
+<p>不要给每一步加 try-catch，而是在链路末端统一处理：</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">CompletableFuture&lt;Result&gt; future = loadOrder(id)
+        .thenCompose(this::loadItems)
+        .thenApply(this::assemble)
+        .handle((result, ex) -&gt; {
+            if (ex != null) {
+                log.error("组装订单失败, id={}", id, ex);
+                return Result.failed(ex);
+            }
+            return result;
+        });</code></pre></figure>
+<p><code>allOf</code> 的场景要额外注意：它返回 <code>CompletableFuture&lt;Void&gt;</code>，任何一个子任务失败，<code>allOf</code> 会以 <code>CompletionException</code> 完成，但<strong>其余子任务不会被自动取消</strong>。要等全部结束再统一收集：</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">CompletableFuture&lt;Void&gt; all = CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
+all.whenComplete((v, ex) -&gt; {
+    for (CompletableFuture&lt;Result&gt; f : futures) {
+        if (f.isCompletedExceptionally()) {
+            log.error("子任务失败", f.exceptionNow());
+        }
+    }
+});</code></pre></figure>
+<p>Java 19 之后可以用 <code>exceptionNow()</code>；更早的版本用 <code>handle</code> 把每个 future 转成“结果或错误”的对象，避免 <code>get()</code> 抛异常打断循环。</p>
+<h2 id="超时不要只依赖下游"><a class="anchor" href="#超时不要只依赖下游" aria-hidden="true">#</a>超时：不要只依赖下游</h2>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">future.orTimeout(2, TimeUnit.SECONDS)
+      .exceptionally(ex -&gt; fallback());</code></pre></figure>
+<p><code>orTimeout</code> 会让 future 以 <code>TimeoutException</code> 完成，但<strong>底层任务不会自动中断</strong>——它还在跑，还在占线程和连接。所以真正的超时要在 IO 客户端或线程池层面也设一份，<code>orTimeout</code> 只是让调用方早点返回。</p>
+<h2 id="线程池别混用-commonpool"><a class="anchor" href="#线程池别混用-commonpool" aria-hidden="true">#</a>线程池：别混用 commonPool</h2>
+<p><code>supplyAsync</code> 不传 executor 时用的是 <code>ForkJoinPool.commonPool()</code>。它有两个问题：</p>
+<ul><li>池大小默认是 CPU 核数 - 1，阻塞型任务会把它占满；</li><li>它是全局共享的，一个业务的阻塞会拖慢其他业务。</li></ul>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">ExecutorService pool = new ThreadPoolExecutor(
+        8, 16, 60, TimeUnit.SECONDS,
+        new ArrayBlockingQueue&lt;&gt;(200),
+        new ThreadPoolExecutor.CallerRunsPolicy());
+
+CompletableFuture.supplyAsync(() -&gt; callRemote(), pool);</code></pre></figure>
+<p>阻塞型任务（HTTP、数据库）用独立线程池；纯计算任务才适合 commonPool。并且要保证同一个链路里用的池是一致的，否则会出现“父任务在 A 池、子任务在 B 池”的隐蔽阻塞。</p>
+<h2 id="检查清单"><a class="anchor" href="#检查清单" aria-hidden="true">#</a>检查清单</h2>
+<ol><li>每个创建的 future 是否都有终点（get/join/handle/exceptionally）？</li><li><code>thenApply</code> 里抛的异常，链路上有没有节点接住？</li><li><code>allOf</code> 失败时，是否收集了所有子任务的异常，而不是只拿到第一个？</li><li>异步任务是否用了独立线程池，是否设置了有界队列？</li><li>超时是否同时设在 future 和 IO 客户端两层？</li></ol>
+<p>异步代码最容易给人一种“已经处理了”的错觉。<strong>异常不会消失，它只是去了一个你没看的地方。</strong></p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#异常被存在-future-里而不是被抛出">异常被存在 Future 里，而不是被抛出</a></li><li class="toc-l2"><a href="#四个-api-的差别">四个 API 的差别</a></li><li class="toc-l2"><a href="#给整条链路设一个兜底">给整条链路设一个兜底</a></li><li class="toc-l2"><a href="#超时不要只依赖下游">超时：不要只依赖下游</a></li><li class="toc-l2"><a href="#线程池别混用-commonpool">线程池：别混用 commonPool</a></li><li class="toc-l2"><a href="#检查清单">检查清单</a></li>
+    </ul>
+  </aside>
   </div>
 
   
@@ -89,12 +145,12 @@
 <section class="section section-gray">
   <div class="section-head"><h2>接着读</h2></div>
   <div class="card-grid">
-<a class="card post-card is-draft" href="../posts/structured-concurrency.html">
+<a class="card post-card" href="../posts/structured-concurrency.html">
   <div class="post-card-meta">
     <time datetime="2026-03-29">2026-03-29</time>
     <span class="sep">·</span><span>并发与多线程</span>
   </div>
-  <h3 class="post-card-title">结构化并发：虚拟线程之后的下一个问题<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">结构化并发：虚拟线程之后的下一个问题</h3>
   <p class="post-card-sub">Structured Concurrency</p>
   <p class="post-card-summary">虚拟线程解决了“怎么创建很多线程”，结构化并发解决的是“怎么保证它们一起结束、一起失败”。后者更容易写错。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
@@ -109,12 +165,12 @@
   <p class="post-card-summary">虚拟线程把「一个请求一个线程」的成本打下来了一个数量级。但它改变不了下游的容量、连接池的大小，也改变不了线程安全这件事。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/aqs-and-reentrantlock.html">
+<a class="card post-card" href="../posts/aqs-and-reentrantlock.html">
   <div class="post-card-meta">
     <time datetime="2024-04-28">2024-04-28</time>
     <span class="sep">·</span><span>并发与多线程</span>
   </div>
-  <h3 class="post-card-title">AQS 与 ReentrantLock：为什么需要它<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">AQS 与 ReentrantLock：为什么需要它</h3>
   <p class="post-card-sub">AQS and ReentrantLock</p>
   <p class="post-card-summary">用 synchronized 能做的事，为什么要再加一套锁？差别在可中断、可超时、可公平——以及它们在有界队列和背压场景里的价值。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>

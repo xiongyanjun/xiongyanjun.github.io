@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/jvm.html">运行时与性能</a>
       <a class="badge" href="../tag/jvm.html">JVM</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">record、sealed 与不可变设计</h1>
     <p class="post-subtitle">Records, Sealed Types, and Immutability</p>
@@ -56,12 +56,59 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p>我们在一批 DTO 上换成 record，代码量少了大概四成，但更重要的是它顺带暴露了几处“本该不可变却能被改动”的设计问题。这篇讲 record、sealed 与模式匹配配合使用时的实际收益。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li>record 与 Lombok 的 <code>@Value</code> 在语义和兼容性上有什么本质区别？</li><li>sealed 接口配上 switch 模式匹配，能减少多少防御性代码？</li><li>什么时候不该用 record，可变性的代价真的那么大吗？</li></ul>
+<h2 id="record-的语义不只是语法糖"><a class="anchor" href="#record-的语义不只是语法糖" aria-hidden="true">#</a>record 的语义，不只是语法糖</h2>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">public record OrderCreated(String orderId, long amount, Instant at) {}</code></pre></figure>
+<p>编译器生成：</p>
+<ul><li>全字段的 <code>private final</code>；</li><li>全参构造器；</li><li><code>equals</code> / <code>hashCode</code> / <code>toString</code>；</li><li>访问器 <code>orderId()</code>，不是 <code>getOrderId()</code>。</li></ul>
+<p>和 Lombok 的 <code>@Value</code> 相比，差别在<strong>语义来源</strong>：record 是语言级特性，编译器、序列化框架、模式匹配都认识它；Lombok 是注解处理器，生成的是普通类，行为依赖插件。</p>
+<p>实际影响：</p>
+<ul><li>record 可以被 <code>switch</code> 模式匹配直接解构；</li><li>一些框架（Jackson、JPA）对 record 有专门支持，但版本要求更明确；</li><li>record 不能被继承，也不能继承别的类——这是设计约束，不是缺陷。</li></ul>
+<h2 id="浅不可变是个陷阱"><a class="anchor" href="#浅不可变是个陷阱" aria-hidden="true">#</a>浅不可变是个陷阱</h2>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">public record Order(String id, List&lt;Item&gt; items) {}</code></pre></figure>
+<p>这个 record 的 <code>items</code> 字段是 final，但列表内容可以被修改：</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">order.items().add(new Item());   // 编译通过，破坏了不可变</code></pre></figure>
+<p>正确写法是在构造器里做防御性拷贝：</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">public record Order(String id, List&lt;Item&gt; items) {
+    public Order {
+        items = List.copyOf(items);
+    }
+}</code></pre></figure>
+<p><strong>record 保证的是“引用不变”，不是“对象图不可变”。</strong> 这一点不搞清楚，record 反而会给人虚假的安全感。</p>
+<h2 id="sealed把有哪些子类型写进类型"><a class="anchor" href="#sealed把有哪些子类型写进类型" aria-hidden="true">#</a>sealed：把“有哪些子类型”写进类型</h2>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">public sealed interface Payment
+        permits Alipay, WechatPay, CardPay {}
+
+public record Alipay(String tradeNo) implements Payment {}
+public record WechatPay(String prepayId) implements Payment {}
+public record CardPay(String cardToken) implements Payment {}</code></pre></figure>
+<p><code>sealed</code> 的价值：</p>
+<ul><li>子类型是封闭的，编译器知道全部可能；</li><li>配合 <code>switch</code> 可以做穷尽性检查，漏一个分支编译失败；</li><li>不需要 <code>default</code> 分支，新增子类型时编译器会强制你处理。</li></ul>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">String describe(Payment p) {
+    return switch (p) {
+        case Alipay a -&gt; "支付宝: " + a.tradeNo();
+        case WechatPay w -&gt; "微信: " + w.prepayId();
+        case CardPay c -&gt; "银行卡: " + c.cardToken();
+    };
+}</code></pre></figure>
+<p>这比以前“接口 + 多个实现 + if-else + default 抛异常”清楚太多。<strong>default 分支是穷尽性检查的天敌</strong>——它会让新增类型静默走到错误逻辑。</p>
+<h2 id="什么时候不该用-record"><a class="anchor" href="#什么时候不该用-record" aria-hidden="true">#</a>什么时候不该用 record</h2>
+<ul><li><strong>需要可变状态</strong>：比如需要 setter 的实体、JPA Entity（多数 ORM 要求无参构造和可变字段）；</li><li><strong>字段很多且需要分步构建</strong>：超过 7~8 个字段，构造器参数会难以阅读，用 Builder；</li><li><strong>需要继承</strong>：record 不能继承类；</li><li><strong>需要懒加载</strong>：record 的字段在构造时就必须赋值；</li><li><strong>框架要求无参构造</strong>：部分序列化/映射框架仍然依赖它。</li></ul>
+<p>不可变的代价是每次修改都要创建新对象。对大多数 DTO、事件、值对象，这个代价可以忽略；对高频修改的大对象，要考虑对象分配的压力。</p>
+<h2 id="我们在项目里的用法"><a class="anchor" href="#我们在项目里的用法" aria-hidden="true">#</a>我们在项目里的用法</h2>
+<ul><li><strong>DTO / API 响应</strong>：全部 record，配合 <code>List.copyOf</code>；</li><li><strong>领域事件</strong>：record + sealed 接口，switch 处理；</li><li><strong>配置对象</strong>：record，构造时校验；</li><li><strong>JPA 实体</strong>：保持不变，不强行改；</li><li><strong>需要 Builder 的复杂对象</strong>：普通类 + 不可变字段，或 record + 静态工厂。</li></ul>
+<h2 id="检查清单"><a class="anchor" href="#检查清单" aria-hidden="true">#</a>检查清单</h2>
+<ol><li>record 里的集合字段，是否做了防御性拷贝？</li><li>sealed 接口的子类型是否真的封闭，未来扩展是否可接受？</li><li>switch 是否覆盖了所有分支，有没有多余的 default？</li><li>这个对象真的需要可变吗，还是只是习惯了 setter？</li><li>框架是否支持 record（Jackson、MyBatis、JPA 的版本）？</li></ol>
+<p>record 和 sealed 最大的价值，不是少写代码，而是<strong>把“不可变”和“封闭”这两个设计意图，变成编译器能检查的约束</strong>。这比注释和约定可靠得多。</p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#record-的语义不只是语法糖">record 的语义，不只是语法糖</a></li><li class="toc-l2"><a href="#浅不可变是个陷阱">浅不可变是个陷阱</a></li><li class="toc-l2"><a href="#sealed把有哪些子类型写进类型">sealed：把“有哪些子类型”写进类型</a></li><li class="toc-l2"><a href="#什么时候不该用-record">什么时候不该用 record</a></li><li class="toc-l2"><a href="#我们在项目里的用法">我们在项目里的用法</a></li><li class="toc-l2"><a href="#检查清单">检查清单</a></li>
+    </ul>
+  </aside>
   </div>
 
   
@@ -89,12 +136,12 @@
 <section class="section section-gray">
   <div class="section-head"><h2>接着读</h2></div>
   <div class="card-grid">
-<a class="card post-card is-draft" href="../posts/high-cpu-investigation.html">
+<a class="card post-card" href="../posts/high-cpu-investigation.html">
   <div class="post-card-meta">
     <time datetime="2026-08-30">2026-08-30</time>
     <span class="sep">·</span><span>运行时与性能</span>
   </div>
-  <h3 class="post-card-title">一次线上 CPU 飙高的排查过程<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">一次线上 CPU 飙高的排查过程</h3>
   <p class="post-card-sub">Chasing a CPU Spike</p>
   <p class="post-card-summary">CPU 从 30% 涨到 90%，QPS 没变——这类“无缘无故变忙”的问题，通常不是用户量引起的。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
@@ -109,12 +156,12 @@
   <p class="post-card-summary">启动从 2.1 秒降到 90 毫秒，内存降到四分之一。代价是构建时间翻五倍、反射要手工登记，以及排查工具基本不能用。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/jdk21-features-in-production.html">
+<a class="card post-card" href="../posts/jdk21-features-in-production.html">
   <div class="post-card-meta">
     <time datetime="2025-10-12">2025-10-12</time>
     <span class="sep">·</span><span>运行时与性能</span>
   </div>
-  <h3 class="post-card-title">JDK 21 的几个新特性，我在生产里用了哪些<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">JDK 21 的几个新特性，我在生产里用了哪些</h3>
   <p class="post-card-sub">JDK 21 Features I Actually Use</p>
   <p class="post-card-summary">虚拟线程、record pattern、模式匹配 switch、顺序集合、ScopedValue。有些立刻用上了，有些还在观察，有些暂时不适合。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>

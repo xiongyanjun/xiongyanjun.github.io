@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/concurrency.html">并发与多线程</a>
       <a class="badge" href="../tag/concurrency.html">并发</a><a class="badge" href="../tag/troubleshooting.html">排查复盘</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">死锁排查：三种典型形态与定位方法</h1>
     <p class="post-subtitle">Diagnosing Deadlocks</p>
@@ -56,12 +56,60 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p>服务“卡住”的时候，第一反应往往是去 jstack。但有两次用 jstack 什么都没看到：一次是数据库层面的死锁，一次是连接池被占满。这篇按现象和证据整理三条排查路径。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li><code>jstack</code> 报告里的 <code>found one Java-level deadlock</code> 覆盖了哪些情况，漏掉了哪些？</li><li>数据库死锁和锁等待超时在日志里分别长什么样？</li><li>线程池饥饿为什么会表现得像死锁，如何从线程栈上区分？</li></ul>
+<h2 id="先做一个判断是锁住了还是等不到资源"><a class="anchor" href="#先做一个判断是锁住了还是等不到资源" aria-hidden="true">#</a>先做一个判断：是“锁住了”还是“等不到资源”</h2>
+<p>三种情况的表现都是请求不返回、线程不干活，但证据不同：</p>
+<div class="table-wrap"><table><thead><tr><th>形态</th><th>线程状态</th><th>关键证据</th></tr></thead><tbody><tr><td>应用死锁</td><td>BLOCKED / WAITING，互相持有</td><td>jstack 的 deadlock 报告</td></tr><tr><td>数据库死锁</td><td>线程停在 socket read</td><td>数据库错误日志、<code>innodb status</code></td></tr><tr><td>池/队列饥饿</td><td>全部 WAITING 在同一资源上</td><td>池指标、队列长度、线程栈同一位置</td></tr></tbody></table></div>
+<p>先看线程是不是<strong>都停在同一个方法</strong>。如果是，大概率是资源耗尽，不是锁。</p>
+<h2 id="一应用死锁jstack-能看到的那部分"><a class="anchor" href="#一应用死锁jstack-能看到的那部分" aria-hidden="true">#</a>一、应用死锁：jstack 能看到的那部分</h2>
+<p><code>jstack</code> 会自动检测两类死锁：</p>
+<ul><li><code>synchronized</code> 持有的对象监视器；</li><li><code>ReentrantLock</code> 等 <code>OwnableSynchronizer</code>。</li></ul>
+<p>输出长这样：</p>
+<figure class="code-block"><pre><code>Found one Java-level deadlock:
+"thread-1":
+  waiting to lock monitor 0x00007f... (object 0x000000076ab..., a java.lang.Object),
+  which is held by "thread-2"
+"thread-2":
+  waiting to lock monitor 0x00007f... (object 0x000000076ac..., a java.lang.Object),
+  which is held by "thread-1"</code></pre></figure>
+<p>修法基本只有一条：<strong>统一锁顺序</strong>。如果业务上做不到，就用 <code>tryLock(timeout)</code>，拿不到第二把锁时释放第一把，退避重试。</p>
+<p>但 jstack 的检测有边界：它只认对象监视器和 AQS 的 owner。以下情况它不会报：</p>
+<ul><li>线程在 <code>wait()</code> 上互相等待（没有锁环，但有等待环）；</li><li>通过数据库、Redis 分布式锁、文件锁形成的环；</li><li>线程池任务互相等待对方的结果（<code>Future.get()</code> 成环）。</li></ul>
+<h2 id="二数据库死锁日志在数据库侧不在应用侧"><a class="anchor" href="#二数据库死锁日志在数据库侧不在应用侧" aria-hidden="true">#</a>二、数据库死锁：日志在数据库侧，不在应用侧</h2>
+<p>应用日志通常只有一句：</p>
+<figure class="code-block"><pre><code>Deadlock found when trying to get lock; try restarting transaction</code></pre></figure>
+<p>或者等锁超时：</p>
+<figure class="code-block"><pre><code>Lock wait timeout exceeded; try restarting transaction</code></pre></figure>
+<p>真正的证据在 MySQL：</p>
+<figure class="code-block"><figcaption>sql</figcaption><pre><code class="language-sql">SHOW ENGINE INNODB STATUS\G</code></pre></figure>
+<p>看 <code>LATEST DETECTED DEADLOCK</code> 段，里面有两组事务的 SQL、持有和等待的锁、以及最终被回滚的一方。常见成因：</p>
+<ul><li>两个事务以不同顺序更新同一批行；</li><li>唯一索引冲突导致的插入意向锁竞争；</li><li>间隙锁在范围更新时互相阻塞（可重复读下尤其常见）。</li></ul>
+<p>修法：按主键或固定顺序更新；缩小事务范围；给查询加合适的索引，减少锁覆盖的行；必要时降低隔离级别，但要先确认业务能接受。</p>
+<p><strong>注意</strong>：数据库死锁通常会由 InnoDB 自动回滚一方，表现为“偶发失败”，而不是永久卡死。永久卡死更像锁等待超时或连接池问题。</p>
+<h2 id="三线程池饥饿最像死锁但-jstack-没有-deadlock"><a class="anchor" href="#三线程池饥饿最像死锁但-jstack-没有-deadlock" aria-hidden="true">#</a>三、线程池饥饿：最像死锁，但 jstack 没有 deadlock</h2>
+<p>现象：所有请求线程都停在 <code>Future.get()</code> 或 <code>getConnection()</code>，队列越来越长，CPU 不高。</p>
+<p>线程栈长这样：</p>
+<figure class="code-block"><pre><code>"http-nio-8080-exec-12" WAITING
+  at java.util.concurrent.FutureTask.get
+  at com.foo.OrderService.query</code></pre></figure>
+<p>如果所有业务线程都在等同一个线程池的任务，而那个线程池的线程又在等业务线程的结果，就形成了<strong>逻辑上的死锁</strong>，但 jstack 不会报，因为没有任何锁环。</p>
+<p>判断方法：</p>
+<ol><li>数线程池的 <code>activeCount</code> 和 <code>queue.size()</code>；</li><li>看是否所有线程都停在 <code>get()</code> / <code>take()</code> / <code>getConnection()</code>；</li><li>确认这些等待的目标是不是同一个池。</li></ol>
+<p>修法：<strong>隔离线程池</strong>。不要让查询、写库、外部调用共用一个池；不要在线程池任务里同步等待同一个池的任务；给所有 <code>Future.get()</code> 加超时。</p>
+<h2 id="排查顺序"><a class="anchor" href="#排查顺序" aria-hidden="true">#</a>排查顺序</h2>
+<ol><li><code>jstack</code> 连打三次，间隔 5 秒，看线程是否停在原地；</li><li>如果 jstack 没有 deadlock，按“同一位点”聚类，判断是哪个资源；</li><li>应用侧排除后，查数据库 <code>innodb status</code>、连接池指标、Redis 慢查询；</li><li>找到资源后，确认是谁持有、为什么没释放；</li><li>修复时优先加超时和隔离，再考虑改锁顺序。</li></ol>
+<h2 id="检查清单"><a class="anchor" href="#检查清单" aria-hidden="true">#</a>检查清单</h2>
+<ul><li>所有跨对象加锁是否遵循统一顺序？</li><li><code>tryLock</code> 是否带超时，失败是否释放已持有的锁？</li><li>所有 <code>Future.get()</code> 是否带超时？</li><li>数据库事务是否足够短，更新顺序是否一致？</li><li>线程池是否按业务隔离，是否有队列长度告警？</li></ul>
+<p>死锁排查的关键不是工具，而是<strong>先分类</strong>。把“锁环”“资源耗尽”“逻辑等待”分开，工具才有用武之地。</p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#先做一个判断是锁住了还是等不到资源">先做一个判断：是“锁住了”还是“等不到资源”</a></li><li class="toc-l2"><a href="#一应用死锁jstack-能看到的那部分">一、应用死锁：jstack 能看到的那部分</a></li><li class="toc-l2"><a href="#二数据库死锁日志在数据库侧不在应用侧">二、数据库死锁：日志在数据库侧，不在应用侧</a></li><li class="toc-l2"><a href="#三线程池饥饿最像死锁但-jstack-没有-deadlock">三、线程池饥饿：最像死锁，但 jstack 没有 deadlock</a></li><li class="toc-l2"><a href="#排查顺序">排查顺序</a></li><li class="toc-l2"><a href="#检查清单">检查清单</a></li>
+    </ul>
+  </aside>
   </div>
 
   
@@ -89,12 +137,12 @@
 <section class="section section-gray">
   <div class="section-head"><h2>接着读</h2></div>
   <div class="card-grid">
-<a class="card post-card is-draft" href="../posts/structured-concurrency.html">
+<a class="card post-card" href="../posts/structured-concurrency.html">
   <div class="post-card-meta">
     <time datetime="2026-03-29">2026-03-29</time>
     <span class="sep">·</span><span>并发与多线程</span>
   </div>
-  <h3 class="post-card-title">结构化并发：虚拟线程之后的下一个问题<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">结构化并发：虚拟线程之后的下一个问题</h3>
   <p class="post-card-sub">Structured Concurrency</p>
   <p class="post-card-summary">虚拟线程解决了“怎么创建很多线程”，结构化并发解决的是“怎么保证它们一起结束、一起失败”。后者更容易写错。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
@@ -109,12 +157,12 @@
   <p class="post-card-summary">虚拟线程把「一个请求一个线程」的成本打下来了一个数量级。但它改变不了下游的容量、连接池的大小，也改变不了线程安全这件事。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/aqs-and-reentrantlock.html">
+<a class="card post-card" href="../posts/aqs-and-reentrantlock.html">
   <div class="post-card-meta">
     <time datetime="2024-04-28">2024-04-28</time>
     <span class="sep">·</span><span>并发与多线程</span>
   </div>
-  <h3 class="post-card-title">AQS 与 ReentrantLock：为什么需要它<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">AQS 与 ReentrantLock：为什么需要它</h3>
   <p class="post-card-sub">AQS and ReentrantLock</p>
   <p class="post-card-summary">用 synchronized 能做的事，为什么要再加一套锁？差别在可中断、可超时、可公平——以及它们在有界队列和背压场景里的价值。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>

@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/spring.html">框架与生态</a>
       <a class="badge" href="../tag/spring.html">Spring</a><a class="badge" href="../tag/transaction.html">事务</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">@Transactional 失效的几种场景</h1>
     <p class="post-subtitle">When @Transactional Silently Fails</p>
@@ -56,12 +56,64 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p>一次数据不一致的排查最后落到一行代码上：同类内部调用了一个带 <code>@Transactional</code> 的方法。代理没被走到，事务自然不存在。这篇把失效场景按“为什么代理失效”“为什么异常没被感知”两类整理。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li>哪些调用方式会绕过代理，如何快速判断当前调用是否走了代理？</li><li>异常类型、嵌套传播行为分别如何决定回滚与否？</li><li>怎么用集成测试证明事务真的生效，而不是靠肉眼检查代码？</li></ul>
+<h2 id="第一类代理根本没被走到"><a class="anchor" href="#第一类代理根本没被走到" aria-hidden="true">#</a>第一类：代理根本没被走到</h2>
+<p>Spring 的声明式事务是 AOP 代理实现的。只要调用没经过代理，注解就只是一行注释。</p>
+<p><strong>同类内部调用。</strong> 最常见，也最隐蔽：</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">public void outer() {
+    this.inner();          // 走的是 this，不是代理
+}
+
+@Transactional
+public void inner() { ... }</code></pre></figure>
+<p><code>this</code> 指向原始对象，代理没有参与。修法有三种：把方法拆到另一个 Bean；注入自身代理（<code>@Lazy</code> 自注入或 <code>AopContext.currentProxy()</code>）；或者干脆用 <code>TransactionTemplate</code> 显式控制。</p>
+<p><strong>方法不是 public。</strong> JDK 动态代理只能代理接口方法，CGLIB 也代理不了 <code>private</code>、<code>static</code>、<code>final</code> 方法。Spring 6 之后对非 public 方法有部分支持，但不要依赖这个边界，声明式事务老老实实写 public。</p>
+<p><strong>对象不是 Spring 管理的。</strong> <code>new</code> 出来的对象、自己写的工具类里注入的字段、反射创建的对象，都不会有代理。判断方法很简单：看这个类有没有被注入，而不是看它有没有注解。</p>
+<p><strong>异步线程里调用。</strong> <code>@Async</code> 方法内部再调事务方法，事务上下文不会自动传播。异步线程需要自己的事务边界。</p>
+<h2 id="第二类异常没被事务管理器感知"><a class="anchor" href="#第二类异常没被事务管理器感知" aria-hidden="true">#</a>第二类：异常没被事务管理器感知</h2>
+<p><strong>默认只回滚 <code>RuntimeException</code> 和 <code>Error</code>。</strong> 受检异常（<code>IOException</code>、<code>SQLException</code> 包装前）不会触发回滚。要么显式写 <code>@Transactional(rollbackFor = Exception.class)</code>，要么在方法里转成运行时异常。</p>
+<p><strong>异常被 catch 掉了。</strong> 这是最冤的一种：</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">@Transactional
+public void save() {
+    try {
+        dao.insert();
+        throw new IllegalStateException("boom");
+    } catch (Exception e) {
+        log.error("忽略", e);   // 事务管理器什么都不知道
+    }
+}</code></pre></figure>
+<p>方法正常返回，事务提交。要么别 catch，要么 catch 后重新抛出，要么手动 <code>TransactionAspectSupport.currentTransactionStatus().setRollbackOnly()</code>。</p>
+<p><strong>传播行为选错。</strong> <code>REQUIRES_NEW</code> 会挂起外层事务，内层回滚不影响外层；<code>NESTED</code> 依赖保存点，只对部分数据源有效；<code>SUPPORTS</code> 在没有外层事务时根本不会开启事务。排查时先确认传播行为，再看异常。</p>
+<p><strong>多数据源没有指定事务管理器。</strong> 一个 <code>@Transactional</code> 默认只绑定一个 <code>PlatformTransactionManager</code>。多数据源场景要写 <code>@Transactional(transactionManager = "orderTxManager")</code>，否则可能操作了 A 库、事务管的是 B 库。</p>
+<p><strong>只读事务里做写操作。</strong> <code>readOnly = true</code> 不一定报错，但某些驱动会忽略写或抛异常，行为依赖实现。</p>
+<h2 id="怎么证明事务真的生效"><a class="anchor" href="#怎么证明事务真的生效" aria-hidden="true">#</a>怎么证明事务真的生效</h2>
+<p>不要靠肉眼检查代码。三个层次：</p>
+<p><strong>第一层，运行时断言当前有没有事务：</strong></p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">TransactionSynchronizationManager.isActualTransactionActive()</code></pre></figure>
+<p>在方法入口打一行日志，能立刻区分“代理没走到”和“走了但没回滚”。</p>
+<p><strong>第二层，确认调用经过代理：</strong></p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">AopUtils.isAopProxy(this)
+AopContext.currentProxy()</code></pre></figure>
+<p>后者需要开 <code>@EnableAspectJAutoProxy(exposeProxy = true)</code>。</p>
+<p><strong>第三层，集成测试直接查库。</strong> 这里有个陷阱：测试类上加了 <code>@Transactional</code>，测试本身就在一个事务里，方法回滚了但测试能看到未提交的数据，断言会通过。正确做法是测试方法不加 <code>@Transactional</code>，或者用 <code>TestTransaction</code> 显式控制边界，然后在异常之后<strong>新开一个连接</strong>查库。</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">@Test
+void shouldRollback() {
+    assertThrows(IllegalStateException.class, () -&gt; service.save());
+    // 不带 @Transactional 的测试，这里查到的就是真实提交结果
+    assertThat(jdbc.queryForObject("select count(*) from orders", Integer.class)).isZero();
+}</code></pre></figure>
+<h2 id="我的检查清单"><a class="anchor" href="#我的检查清单" aria-hidden="true">#</a>我的检查清单</h2>
+<ol><li>调用方和被调方是不是同一个 Bean？同类调用直接判定失效；</li><li>方法是不是 public？类是不是 Spring Bean？</li><li>异常是不是运行时异常？有没有被吞掉？</li><li>传播行为、事务管理器、数据源是否匹配？</li><li>有没有测试能在“不回滚”时失败？</li></ol>
+<p>事务失效之所以难查，是因为它<strong>默认成功</strong>。所以验证方式也必须是“证明它失败时会失败”，而不是“看代码觉得没问题”。</p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#第一类代理根本没被走到">第一类：代理根本没被走到</a></li><li class="toc-l2"><a href="#第二类异常没被事务管理器感知">第二类：异常没被事务管理器感知</a></li><li class="toc-l2"><a href="#怎么证明事务真的生效">怎么证明事务真的生效</a></li><li class="toc-l2"><a href="#我的检查清单">我的检查清单</a></li>
+    </ul>
+  </aside>
   </div>
 
   
@@ -89,12 +141,12 @@
 <section class="section section-gray">
   <div class="section-head"><h2>接着读</h2></div>
   <div class="card-grid">
-<a class="card post-card is-draft" href="../posts/spring-boot-autoconfiguration-order.html">
+<a class="card post-card" href="../posts/spring-boot-autoconfiguration-order.html">
   <div class="post-card-meta">
     <time datetime="2025-01-19">2025-01-19</time>
     <span class="sep">·</span><span>框架与生态</span>
   </div>
-  <h3 class="post-card-title">Spring Boot 自动配置的加载顺序与覆盖<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">Spring Boot 自动配置的加载顺序与覆盖</h3>
   <p class="post-card-sub">Autoconfiguration Ordering</p>
   <p class="post-card-summary">我写的配置类没有生效，原因不是写错了，而是被另一个自动配置用 `@ConditionalOnMissingBean` 抢先了。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
@@ -109,12 +161,12 @@
   <p class="post-card-summary">三级缓存不是为了“提前暴露对象”这么简单，它解决的是 AOP 场景下代理对象什么时候创建的问题。搞懂这一点，才能解释构造器注入为什么救不了循环依赖。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/mvcc-repeatable-read.html">
+<a class="card post-card" href="../posts/mvcc-repeatable-read.html">
   <div class="post-card-meta">
     <time datetime="2024-07-21">2024-07-21</time>
     <span class="sep">·</span><span>数据与中间件</span>
   </div>
-  <h3 class="post-card-title">事务隔离级别与 MVCC：可重复读到底读到了什么<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">事务隔离级别与 MVCC：可重复读到底读到了什么</h3>
   <p class="post-card-sub">Isolation Levels and MVCC</p>
   <p class="post-card-summary">快照是什么时候建立的、当前读和快照读的区别，决定了你在同一个事务里会不会看到“两副面孔”的数据。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>

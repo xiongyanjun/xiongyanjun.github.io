@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/data.html">数据与中间件</a>
       <a class="badge" href="../tag/mysql.html">MySQL</a><a class="badge" href="../tag/performance.html">性能调优</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">分库分表之后，那些被忽略的查询</h1>
     <p class="post-subtitle">Queries You Forgot After Sharding</p>
@@ -56,12 +56,45 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p>分表上线三个月，订单主流程很顺，但导出功能超时了——因为它需要扫描全部 32 张表再合并排序。这篇列举分片后常见的五类查询，以及我们各自的处理方式。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li>为什么跨分片的深度分页几乎无法优雅解决？</li><li>冗余字段、异构索引、离线宽表三种方案分别适合什么场景？</li><li>分片数量怎么定，为什么建议预留而不是刚好够用？</li></ul>
+<h2 id="第一类不带分片键的单条查询"><a class="anchor" href="#第一类不带分片键的单条查询" aria-hidden="true">#</a>第一类：不带分片键的单条查询</h2>
+<p>按订单号查，分片键是用户 ID，怎么办？</p>
+<p>三个选择：</p>
+<ul><li><strong>全分片扫描</strong>：32 个库各查一次，再合并。延迟取决于最慢的一片，QPS 高时数据库压力被放大 32 倍；</li><li><strong>建立异构索引</strong>：把 <code>order_no -&gt; user_id</code> 的映射单独存一张表（或搜索引擎），先查映射再路由；</li><li><strong>基因法</strong>：把用户 ID 的低位编码进订单号，从订单号反推分片。</li></ul>
+<p>基因法最优雅，但要求订单号生成时就把分片信息写进去，后期改造困难。异构索引最通用，代价是多一次查询和一份存储。全分片扫描只适合低频、后台类的查询。</p>
+<h2 id="第二类跨分片分页"><a class="anchor" href="#第二类跨分片分页" aria-hidden="true">#</a>第二类：跨分片分页</h2>
+<figure class="code-block"><figcaption>sql</figcaption><pre><code class="language-sql">select * from orders order by create_time desc limit 100000, 20</code></pre></figure>
+<p>每个分片都要取前 <code>100020</code> 条，再在内存里归并排序，取第 100000~100020 条。<strong>分片数越多、页码越深，放大越严重。</strong> 32 个分片、第 10 万页，等于每次查 320 万行。</p>
+<p>这件事几乎没有优雅解。常见的缓解手段：</p>
+<ul><li><strong>限制深度分页</strong>：只允许翻到前 N 页，更深的用“游标/时间范围”代替 offset；</li><li><strong>按时间分片</strong>：查询带上时间范围，路由到少数分片；</li><li><strong>搜索表</strong>：把列表页需要的有序字段同步到 ES，分页交给搜索引擎；</li><li><strong>禁止跳页</strong>：只提供“下一页”，用上一页最后一条的排序键做游标。</li></ul>
+<p>我的建议是：<strong>产品层面就不要设计深分页。</strong> 用户真的会翻到第 5000 页吗？多数时候不会，是导出的需求伪装成了分页。</p>
+<h2 id="第三类聚合统计"><a class="anchor" href="#第三类聚合统计" aria-hidden="true">#</a>第三类：聚合统计</h2>
+<p><code>count(*)</code>、<code>sum(amount)</code>、按状态分组，这些都要跨分片。两种做法：</p>
+<ul><li><strong>实时聚合</strong>：各分片算局部结果，应用层合并。<code>count</code> 和 <code>sum</code> 可以合并，<code>distinct</code>、<code>avg</code> 不行（avg 要拆成 sum/count）；</li><li><strong>预聚合</strong>：按时间窗口预先算好，写进汇总表。牺牲实时性，换查询性能。</li></ul>
+<p>实时聚合适合后台低频报表；高频看板一定要预聚合。<strong>不要指望在分片数据库上做即席分析</strong>，那不是它的强项。</p>
+<h2 id="第四类导出"><a class="anchor" href="#第四类导出" aria-hidden="true">#</a>第四类：导出</h2>
+<p>导出通常要求“全量、按条件、排序”，几乎踩中所有雷点。我们的处理：</p>
+<ul><li>走离线链路：binlog 同步到数仓，导出从数仓查；</li><li>如果必须实时，按分片并行查询，流式写出，避免全量加载到内存；</li><li>给导出加限流和异步化，不要让一个导出拖垮在线库。</li></ul>
+<h2 id="第五类运营的临时需求"><a class="anchor" href="#第五类运营的临时需求" aria-hidden="true">#</a>第五类：运营的临时需求</h2>
+<p>“帮我查一下最近一个月所有下单超过 5 次的用户”——没有分片键，没有索引，还是跨片聚合。</p>
+<p>这类需求的正确回应不是“我写个脚本”，而是：</p>
+<ol><li>确认频率：一次性的，走离线；周期性的，建报表；</li><li>确认范围：能不能加时间、业务线等条件，缩小分片范围；</li><li>确认口径：统计口径一旦写进代码，就会变成“事实标准”，要和业务对齐。</li></ol>
+<p><strong>临时需求最大的风险不是性能，是口径。</strong> 两个人写出两个数，比查得慢更麻烦。</p>
+<h2 id="分片数量怎么定"><a class="anchor" href="#分片数量怎么定" aria-hidden="true">#</a>分片数量怎么定</h2>
+<ul><li>不要“刚好够用”。当前数据量 1 亿，按 500 万一片分 20 片，一年后就满了；</li><li>预留 2~4 倍增长空间，同时考虑未来扩容的迁移成本；</li><li>分片数最好是 2 的幂，方便后续翻倍扩容（一致性哈希或取模都更平滑）；</li><li>单表控制在 500 万~2000 万行，取决于索引和查询模式，不是固定值。</li></ul>
+<p>扩容时，翻倍分片 + 数据迁移是最常见的路径。所以一开始就选 2 的幂，比如 32 而不是 30。</p>
+<h2 id="检查清单"><a class="anchor" href="#检查清单" aria-hidden="true">#</a>检查清单</h2>
+<ol><li>列出所有查询，标出哪些不带分片键；</li><li>深分页是否有产品层面的限制？</li><li>聚合查询是实时还是预聚合，口径是否统一？</li><li>导出是否走离线或异步，是否有限流？</li><li>分片数是否预留了增长空间，扩容方案是否演练过？</li></ol>
+<p>分库分表解决的是“单表太大”，它不解决“查询太复杂”。<strong>分片键选好只是入场券，真正的成本在那些你没想到的查询上。</strong></p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#第一类不带分片键的单条查询">第一类：不带分片键的单条查询</a></li><li class="toc-l2"><a href="#第二类跨分片分页">第二类：跨分片分页</a></li><li class="toc-l2"><a href="#第三类聚合统计">第三类：聚合统计</a></li><li class="toc-l2"><a href="#第四类导出">第四类：导出</a></li><li class="toc-l2"><a href="#第五类运营的临时需求">第五类：运营的临时需求</a></li><li class="toc-l2"><a href="#分片数量怎么定">分片数量怎么定</a></li><li class="toc-l2"><a href="#检查清单">检查清单</a></li>
+    </ul>
+  </aside>
   </div>
 
   
@@ -89,32 +122,32 @@
 <section class="section section-gray">
   <div class="section-head"><h2>接着读</h2></div>
   <div class="card-grid">
-<a class="card post-card is-draft" href="../posts/mq-idempotence.html">
+<a class="card post-card" href="../posts/mq-idempotence.html">
   <div class="post-card-meta">
     <time datetime="2024-10-13">2024-10-13</time>
     <span class="sep">·</span><span>数据与中间件</span>
   </div>
-  <h3 class="post-card-title">消息队列的幂等设计<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">消息队列的幂等设计</h3>
   <p class="post-card-sub">Idempotence in Message Queues</p>
   <p class="post-card-summary">消息队列不做重复投递的承诺，它做的是“至少一次”。所以幂等不是优化项，是使用前提。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/cache-consistency-order.html">
+<a class="card post-card" href="../posts/cache-consistency-order.html">
   <div class="post-card-meta">
     <time datetime="2024-08-25">2024-08-25</time>
     <span class="sep">·</span><span>数据与中间件</span>
   </div>
-  <h3 class="post-card-title">缓存一致性：先删缓存还是先更新数据库<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">缓存一致性：先删缓存还是先更新数据库</h3>
   <p class="post-card-sub">Cache and Database Ordering</p>
   <p class="post-card-summary">这个经典问题的正确答案不在两个选项里，而在于你愿意接受多长的不一致窗口，以及能不能给它设一个上限。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/mvcc-repeatable-read.html">
+<a class="card post-card" href="../posts/mvcc-repeatable-read.html">
   <div class="post-card-meta">
     <time datetime="2024-07-21">2024-07-21</time>
     <span class="sep">·</span><span>数据与中间件</span>
   </div>
-  <h3 class="post-card-title">事务隔离级别与 MVCC：可重复读到底读到了什么<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">事务隔离级别与 MVCC：可重复读到底读到了什么</h3>
   <p class="post-card-sub">Isolation Levels and MVCC</p>
   <p class="post-card-summary">快照是什么时候建立的、当前读和快照读的区别，决定了你在同一个事务里会不会看到“两副面孔”的数据。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>

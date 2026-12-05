@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/craft.html">工程与思辨</a>
       <a class="badge" href="../tag/career.html">职业与判断</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">把 Java 基础重新学一遍：我的复习清单</h1>
     <p class="post-subtitle">Relearning the Java Fundamentals</p>
@@ -56,12 +56,53 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p>发现自己说不清 <code>volatile</code> 到底禁止了哪几种重排序之后，我列了一份清单，只保留那些“推导不出来就说明没真懂”的主题。这篇是清单本身，以及每一条我是用什么方式验证自己真的懂了。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li>哪些基础知识点属于“以为自己懂”的高发区？</li><li>怎么判断自己是真的理解了，而不是记住了结论？</li><li>在没有新项目的阶段，怎么维持这种理解不退化？</li></ul>
+<h2 id="清单的筛选标准"><a class="anchor" href="#清单的筛选标准" aria-hidden="true">#</a>清单的筛选标准</h2>
+<p>不是所有基础都值得重学。我按三个条件筛：</p>
+<ol><li><strong>工作中会碰到，但很少需要从零解释</strong>——比如线程池、类加载、GC；</li><li><strong>面试常问，但答案容易停留在结论</strong>——比如 <code>volatile</code>、<code>HashMap</code>；</li><li><strong>出错时症状隐蔽</strong>——比如事务传播、序列化、时区。</li></ol>
+<p>筛完剩下八块。每块我都配了一个“验证动作”，做不出来就说明没懂。</p>
+<h2 id="一内存模型与-volatile"><a class="anchor" href="#一内存模型与-volatile" aria-hidden="true">#</a>一、内存模型与 volatile</h2>
+<p>需要能推导出：</p>
+<ul><li><code>volatile</code> 保证可见性和禁止重排序，但<strong>不保证复合操作原子性</strong>；</li><li><code>i++</code> 为什么多线程下会丢更新，字节码层面是哪三步；</li><li>happens-before 的几条规则，以及它和“时间先后”不是一回事。</li></ul>
+<p><strong>验证动作</strong>：写一个不加锁的计数器，跑出丢更新；再用 <code>volatile</code> 跑一遍，证明它仍然会丢。能解释这两次结果的差异，才算过关。</p>
+<h2 id="二线程池"><a class="anchor" href="#二线程池" aria-hidden="true">#</a>二、线程池</h2>
+<p>需要能推导出：</p>
+<ul><li>核心线程、最大线程、队列三者的协作顺序：先核心，再排队，队列满了才扩到最大，最后拒绝；</li><li>为什么 <code>Executors.newFixedThreadPool</code> 在无界队列下 <code>maximumPoolSize</code> 永远用不上；</li><li>拒绝策略的四种行为，以及什么时候该用调用者执行。</li></ul>
+<p><strong>验证动作</strong>：用 1 个核心线程、容量 1 的队列、最大 2 个线程，提交 5 个任务，打印每个任务在哪个线程执行。能预测输出顺序，说明真懂了。</p>
+<h2 id="三锁与并发工具"><a class="anchor" href="#三锁与并发工具" aria-hidden="true">#</a>三、锁与并发工具</h2>
+<ul><li><code>synchronized</code> 的锁升级（偏向 → 轻量 → 重量）只是实现细节，真正要懂的是<strong>它锁的是对象头里的 monitor</strong>；</li><li><code>ReentrantLock</code> 相比 <code>synchronized</code> 多了可中断、可超时、可公平；</li><li><code>CountDownLatch</code> 是一次性的，<code>CyclicBarrier</code> 可重用，<code>Semaphore</code> 控制的是许可数不是线程数。</li></ul>
+<p><strong>验证动作</strong>：用两个条件变量实现一个有界队列，生产者满时等待、消费者空时等待。写不出来，说明 AQS 的等待队列还没理解。</p>
+<h2 id="四集合"><a class="anchor" href="#四集合" aria-hidden="true">#</a>四、集合</h2>
+<ul><li><code>HashMap</code> 的容量为什么是 2 的幂，扩容为什么能拆成两条链；</li><li><code>ConcurrentHashMap</code> 在 JDK 8 之后是 CAS + synchronized 锁桶头，不是分段锁；</li><li><code>ArrayList</code> 的扩容倍数和 <code>subList</code> 的视图语义。</li></ul>
+<p><strong>验证动作</strong>：不看源码，画出一次 <code>put</code> 触发扩容的完整流程，包括链表拆分和树化条件。</p>
+<h2 id="五类加载"><a class="anchor" href="#五类加载" aria-hidden="true">#</a>五、类加载</h2>
+<ul><li>双亲委派的目的是保证类型唯一；</li><li>同一个类被两个加载器加载，就是两个类型；</li><li><code>ClassNotFoundException</code> 与 <code>NoClassDefFoundError</code> 对应不同阶段。</li></ul>
+<p><strong>验证动作</strong>：写一个自定义 ClassLoader，加载同一份 class 文件两次，用 <code>instanceof</code> 证明它们不相等。</p>
+<h2 id="六gc"><a class="anchor" href="#六gc" aria-hidden="true">#</a>六、GC</h2>
+<ul><li>分代假设是什么，为什么大多数对象朝生夕死；</li><li>G1 的 Region、RSet、Humongous 各自解决什么问题；</li><li>停顿时间、吞吐量、内存占用三者不可能同时最优。</li></ul>
+<p><strong>验证动作</strong>：用 <code>-Xlog:gc*</code> 跑一个小程序，从日志里读出“分配速率”和“晋升速率”，并解释一次 Young GC 的耗时构成。</p>
+<h2 id="七事务与隔离级别"><a class="anchor" href="#七事务与隔离级别" aria-hidden="true">#</a>七、事务与隔离级别</h2>
+<ul><li>四种隔离级别分别解决哪个异常（脏读、不可重复读、幻读）；</li><li>MVCC 的快照建立时机，当前读与快照读的区别；</li><li><code>@Transactional</code> 的传播行为和失效场景。</li></ul>
+<p><strong>验证动作</strong>：开两个会话，手动复现“同一事务里两次查询结果不同”，并解释是哪条规则导致的。</p>
+<h2 id="八网络与序列化"><a class="anchor" href="#八网络与序列化" aria-hidden="true">#</a>八、网络与序列化</h2>
+<ul><li>TCP 三次握手、四次挥手，<code>TIME_WAIT</code> 为什么存在；</li><li>HTTP/1.1 的队头阻塞，HTTP/2 的多路复用解决了什么、没解决什么；</li><li>Java 序列化的 <code>serialVersionUID</code>、<code>transient</code>，以及为什么现代系统更愿意用 JSON/Protobuf。</li></ul>
+<p><strong>验证动作</strong>：用 <code>tcpdump</code> 抓一次完整的 HTTP 请求，对着包解释每个阶段。</p>
+<h2 id="怎么验证真的懂了"><a class="anchor" href="#怎么验证真的懂了" aria-hidden="true">#</a>怎么验证“真的懂了”</h2>
+<p>我用的方法只有一个：<strong>讲给一个不懂的人听，直到他能提出反问。</strong></p>
+<p>具体分三步：</p>
+<ol><li><strong>合上书，从零推导</strong>。不是复述结论，而是从前提推到结果；</li><li><strong>找一个反例</strong>。任何“绝对成立”的说法，都试着构造一个不成立的场景；</li><li><strong>写最小实验</strong>。能跑出预期结果，才算把概念落到了地上。</li></ol>
+<h2 id="怎么不退化"><a class="anchor" href="#怎么不退化" aria-hidden="true">#</a>怎么不退化</h2>
+<ul><li>每月挑一个主题，写一篇能自洽的笔记，而不是收藏一堆文章；</li><li>遇到线上问题，先自己推一遍，再看别人的答案；</li><li>读 JDK 源码不必通读，挑一个类（<code>HashMap</code>、<code>ThreadPoolExecutor</code>、<code>AQS</code>）读透；</li><li>定期回看自己的旧结论，尤其是那些“当时觉得很确定”的。</li></ul>
+<p>这份清单不是知识本身，是一组问题。<strong>能回答这些问题，比记住答案更重要</strong>——因为答案会过时，推导能力不会。</p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#清单的筛选标准">清单的筛选标准</a></li><li class="toc-l2"><a href="#一内存模型与-volatile">一、内存模型与 volatile</a></li><li class="toc-l2"><a href="#二线程池">二、线程池</a></li><li class="toc-l2"><a href="#三锁与并发工具">三、锁与并发工具</a></li><li class="toc-l2"><a href="#四集合">四、集合</a></li><li class="toc-l2"><a href="#五类加载">五、类加载</a></li><li class="toc-l2"><a href="#六gc">六、GC</a></li><li class="toc-l2"><a href="#七事务与隔离级别">七、事务与隔离级别</a></li><li class="toc-l2"><a href="#八网络与序列化">八、网络与序列化</a></li><li class="toc-l2"><a href="#怎么验证真的懂了">怎么验证“真的懂了”</a></li><li class="toc-l2"><a href="#怎么不退化">怎么不退化</a></li>
+    </ul>
+  </aside>
   </div>
 
   

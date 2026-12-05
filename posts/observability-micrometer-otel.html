@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/craft.html">工程与思辨</a>
       <a class="badge" href="../tag/toolchain.html">构建与工具链</a><a class="badge" href="../tag/troubleshooting.html">排查复盘</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">可观测性：从 Micrometer 到 OpenTelemetry</h1>
     <p class="post-subtitle">From Micrometer to OpenTelemetry</p>
@@ -56,12 +56,42 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p>我们花了两周把三个服务接进 OpenTelemetry，事后统计：真正被用到的指标不超过二十个，链路采样率从 100% 调到 5% 之后排查体验几乎没变。这篇讲我们如何删掉一半的埋点。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li>指标、日志、链路各自的成本结构是什么，如何避免重复？</li><li>采样率怎么定，哪类问题必须依赖全量链路？</li><li>什么样的指标值得长期保留，什么样的只是临时观察？</li></ul>
+<h2 id="三件套各管什么"><a class="anchor" href="#三件套各管什么" aria-hidden="true">#</a>三件套各管什么</h2>
+<p>先明确边界，否则会重复采集：</p>
+<div class="table-wrap"><table><thead><tr><th>类型</th><th>回答的问题</th><th>成本</th></tr></thead><tbody><tr><td>指标</td><td>“整体是否异常，趋势如何”</td><td>低，聚合后存储</td></tr><tr><td>日志</td><td>“这一次具体发生了什么”</td><td>高，量与写入</td></tr><tr><td>链路</td><td>“这次请求慢在哪一段”</td><td>中，采样后可控</td></tr></tbody></table></div>
+<p>常见的错误是用日志做指标（grep 统计 QPS），或者用链路做日志（把参数全塞进 span）。<strong>每类信号都应该只回答它擅长的问题。</strong></p>
+<h2 id="我们删掉了什么"><a class="anchor" href="#我们删掉了什么" aria-hidden="true">#</a>我们删掉了什么</h2>
+<p>接入时，团队热情很高，每个方法都想加埋点。三个月后回看：</p>
+<ul><li>300 多个自定义指标里，告警和看板实际用到的不到 20 个；</li><li>大量指标是“方法调用次数”，但没有任何决策依赖它；</li><li>日志里打了完整请求体和响应体，存储成本占了可观测性预算的一半；</li><li>链路每个 span 都带全量参数，采样 100% 时几乎打满带宽。</li></ul>
+<p>删除的原则：</p>
+<ol><li><strong>有没有告警或看板用它？</strong> 没有就删；</li><li><strong>能不能从其他信号推导？</strong> 能就删；</li><li><strong>出问题时会不会看？</strong> 不会就降级为调试日志，默认关闭。</li></ol>
+<p>删完之后，指标剩 60 个，日志量降了 40%，排查效率反而提高——因为噪音少了。</p>
+<h2 id="指标只留四类"><a class="anchor" href="#指标只留四类" aria-hidden="true">#</a>指标：只留四类</h2>
+<ul><li><strong>RED</strong>：Rate、Errors、Duration，面向服务；</li><li><strong>USE</strong>：Utilization、Saturation、Errors，面向资源；</li><li><strong>业务黄金指标</strong>：下单量、支付成功率、库存扣减失败数；</li><li><strong>依赖健康</strong>：下游错误率、连接池 pending、队列积压。</li></ul>
+<p>命名要统一：<code>&lt;domain&gt;_&lt;subject&gt;_&lt;unit&gt;</code>，比如 <code>order_create_duration_seconds</code>。标签不要放高基数字段（用户 ID、订单号），否则时间序列会爆炸。</p>
+<h2 id="链路采样率怎么定"><a class="anchor" href="#链路采样率怎么定" aria-hidden="true">#</a>链路：采样率怎么定</h2>
+<p>100% 采样只适合预发和排障窗口。生产上：</p>
+<ul><li><strong>常规 5%~10%</strong>：足够看 p99 和依赖拓扑；</li><li><strong>错误全采</strong>：<code>tail-based sampling</code>，错误和慢请求一定保留；</li><li><strong>关键链路提高比例</strong>：下单、支付可以到 30%；</li><li><strong>按流量动态调整</strong>：大促时降低，平时提高。</li></ul>
+<p>我们调到 5% 后，排查体验几乎没变，因为<strong>错误请求被全量保留了</strong>。真正需要看细节时，再按 trace id 找日志。</p>
+<h2 id="日志结构化但别什么都打"><a class="anchor" href="#日志结构化但别什么都打" aria-hidden="true">#</a>日志：结构化，但别什么都打</h2>
+<ul><li>一行一个 JSON，字段固定：时间、级别、trace id、span id、服务、消息；</li><li>参数按需打，不要 <code>log.info("request={}", JSON.toJSONString(req))</code>；</li><li>敏感字段脱敏，且脱敏要在入口做，不能靠每个日志点自觉；</li><li>错误日志必须带上下文：订单号、用户 ID（脱敏后）、下游响应码。</li></ul>
+<h2 id="接入-opentelemetry-的实际成本"><a class="anchor" href="#接入-opentelemetry-的实际成本" aria-hidden="true">#</a>接入 OpenTelemetry 的实际成本</h2>
+<ul><li><strong>自动埋点</strong>：Java agent 能覆盖 HTTP、JDBC、Redis、消息队列，接入成本低，但会产生大量 span，要配合采样和过滤；</li><li><strong>手动埋点</strong>：只补关键业务语义，比如“库存预占”“优惠计算”，不要把每个方法都包一层；</li><li><strong>上下文传播</strong>：跨线程、跨消息队列要手动传递 trace context，否则链路会断；</li><li><strong>版本兼容</strong>：agent 和框架版本、字节码增强的冲突，是接入期最大的坑。</li></ul>
+<h2 id="我们现在的做法"><a class="anchor" href="#我们现在的做法" aria-hidden="true">#</a>我们现在的做法</h2>
+<ol><li>自动埋点打底，只保留入口、出口和关键中间件；</li><li>手动埋点只加业务语义节点，每个服务不超过 5 个；</li><li>指标按“告警驱动”设计，没有告警的不建；</li><li>日志默认 INFO，调试日志按包动态开启；</li><li>每季度清理一次：没人看的看板、没触发过的告警、没查过的指标，全部下线。</li></ol>
+<h2 id="检查清单"><a class="anchor" href="#检查清单" aria-hidden="true">#</a>检查清单</h2>
+<ol><li>每个指标是否对应一个告警或看板？</li><li>日志里是否打了不该打的大字段和敏感信息？</li><li>采样率是否按环境区分，错误是否全采？</li><li>跨线程、跨 MQ 的 trace context 是否传递？</li><li>有没有定期清理机制，防止埋点只增不减？</li></ol>
+<p>可观测性不是“采得越多越好”，而是<strong>在出事时，能用最少的信号回答“哪里坏了、为什么”。</strong> 采集是成本，回答才是价值。</p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#三件套各管什么">三件套各管什么</a></li><li class="toc-l2"><a href="#我们删掉了什么">我们删掉了什么</a></li><li class="toc-l2"><a href="#指标只留四类">指标：只留四类</a></li><li class="toc-l2"><a href="#链路采样率怎么定">链路：采样率怎么定</a></li><li class="toc-l2"><a href="#日志结构化但别什么都打">日志：结构化，但别什么都打</a></li><li class="toc-l2"><a href="#接入-opentelemetry-的实际成本">接入 OpenTelemetry 的实际成本</a></li><li class="toc-l2"><a href="#我们现在的做法">我们现在的做法</a></li><li class="toc-l2"><a href="#检查清单">检查清单</a></li>
+    </ul>
+  </aside>
   </div>
 
   

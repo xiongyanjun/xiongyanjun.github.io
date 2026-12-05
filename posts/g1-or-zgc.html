@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/jvm.html">运行时与性能</a>
       <a class="badge" href="../tag/gc.html">垃圾回收</a><a class="badge" href="../tag/performance.html">性能调优</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">G1 还是 ZGC：怎么为一个服务选垃圾收集器</h1>
     <p class="post-subtitle">Choosing a Garbage Collector</p>
@@ -56,12 +56,38 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p>同一套参数被复制到了十多个服务上，其中堆只有 2G 的服务用了 ZGC，反而因为内存占用更高而更容易被容器杀掉。这篇给出一个简单的决策流程，附带每种收集器的观测重点。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li>不同收集器分别在优化哪个指标，代价是什么？</li><li>堆大小为多少时，换收集器才可能带来可见收益？</li><li>换完之后应该盯哪几个指标，怎么判断是变好了还是只是变了？</li></ul>
+<h2 id="三种收集器分别在优化什么"><a class="anchor" href="#三种收集器分别在优化什么" aria-hidden="true">#</a>三种收集器分别在优化什么</h2>
+<p>先别记参数，先记它们各自把成本放在了哪里：</p>
+<div class="table-wrap"><table><thead><tr><th>收集器</th><th>主要目标</th><th>代价</th></tr></thead><tbody><tr><td>Parallel</td><td>吞吐量</td><td>停顿长，堆越大越明显</td></tr><tr><td>G1</td><td>可预测的停顿</td><td>结构复杂，RSet 占内存，CPU 开销高于 Parallel</td></tr><tr><td>ZGC</td><td>极低停顿（目标 &lt;1ms）</td><td>内存开销更高，染色指针与转发结构，吞吐略低</td></tr></tbody></table></div>
+<p>没有“更好”，只有“这笔账划不划算”。一个离线批处理任务，停 500ms 完全无所谓，用 Parallel 换吞吐是对的；一个交易网关，p99 敏感，才值得为低停顿付出内存和 CPU。</p>
+<h2 id="三个问题决定选型"><a class="anchor" href="#三个问题决定选型" aria-hidden="true">#</a>三个问题决定选型</h2>
+<p><strong>第一，延迟目标是多少。</strong> 如果是“接口 p99 &lt; 50ms”，G1 把 <code>MaxGCPauseMillis</code> 设在 50~100ms 通常够用；如果是“任何一次停顿都不能超过 10ms”，才需要 ZGC。很多服务嘴上说低延迟，实际 SLA 是 200ms，用 ZGC 属于过度设计。</p>
+<p><strong>第二，堆有多大。</strong> 经验上：</p>
+<ul><li>堆小于 4G：G1 足够，甚至 Parallel 都可能更划算；</li><li>4G~16G：G1 的主场，调好 Region 大小和停顿目标；</li><li>16G 以上且停顿敏感：ZGC 的收益开始明显；</li><li>堆很大但延迟不敏感：Parallel 的吞吐仍然能打。</li></ul>
+<p><strong>第三，机器还有多少余量。</strong> ZGC 的内存开销不只是“多一点”：染色指针、标记位图、转发表都要空间，堆利用率会下降。容器里如果 <code>-Xmx</code> 贴着 limit 设，换 ZGC 很可能直接 OOMKilled。至少要给堆外留 25%~30%。</p>
+<h2 id="一个实际踩过的坑"><a class="anchor" href="#一个实际踩过的坑" aria-hidden="true">#</a>一个实际踩过的坑</h2>
+<p>有个 2G 堆的服务，跟着“最佳实践”上了 ZGC，结果容器每三天重启一次。原因不是 GC 本身，而是：</p>
+<ul><li><code>-Xmx2g</code> 已经接近容器 2.5G 的 limit；</li><li>ZGC 的元数据和堆外结构比 G1 多；</li><li>再加上直接内存和线程栈，RSS 越过了 limit。</li></ul>
+<p>换回 G1 后一切正常。这个案例的教训不是“ZGC 不好”，而是<strong>收集器的内存账要和容器账一起算</strong>。</p>
+<h2 id="换收集器之前先做的三件事"><a class="anchor" href="#换收集器之前先做的三件事" aria-hidden="true">#</a>换收集器之前先做的三件事</h2>
+<ol><li><strong>确认瓶颈真的是 GC。</strong> 看 GC 日志里停顿占总运行时间的比例。如果 p99 尖刺和 GC 停顿对不上，换收集器不会有用。</li><li><strong>确认不是分配速率问题。</strong> 年轻代回收频繁、晋升快，先看对象分配和存活率，别用收集器掩盖代码问题。</li><li><strong>留出回滚路径。</strong> 收集器参数可以通过启动参数切换，但前提是你有一套可对比的压测基线。</li></ol>
+<h2 id="换完之后盯什么"><a class="anchor" href="#换完之后盯什么" aria-hidden="true">#</a>换完之后盯什么</h2>
+<p>不要只看“停顿变短了”，至少看五个指标：</p>
+<ul><li><strong>停顿分布</strong>：不只看平均值，看 p99 和最大值；</li><li><strong>吞吐</strong>：同样的压力下 QPS 有没有下降；</li><li><strong>RSS</strong>：容器里这是硬约束；</li><li><strong>CPU</strong>：ZGC 的并发线程会吃 CPU，核数少时反而更慢；</li><li><strong>GC 频率与回收效率</strong>：每次回收释放了多少，是否出现 <code>to-space exhausted</code>、<code>Humongous allocation</code>。</li></ul>
+<p>G1 还要额外看 Humongous 对象——超过 Region 一半的大对象会占用连续 Region，容易触发 Full GC。ZGC 则要看是否出现分配停顿（Allocation Stall），那通常意味着堆太小或分配太快。</p>
+<h2 id="我现在的默认选择"><a class="anchor" href="#我现在的默认选择" aria-hidden="true">#</a>我现在的默认选择</h2>
+<ul><li>新服务、堆 4G 以内、没有特殊延迟要求：G1，参数只设 <code>-Xmx</code>、<code>-XX:MaxGCPauseMillis=100</code>，其余交给默认值；</li><li>堆 8G 以上、p99 有明确毫秒级要求：评估 ZGC，先在预发压测，重点看 RSS 和 CPU；</li><li>离线任务、大数据量吞吐：Parallel，不折腾；</li><li>不清楚时：保持默认。<strong>默认值至少是经过大量场景验证的，不会比拍脑袋的参数更差。</strong></li></ul>
+<p>最后一句：收集器选型是容量规划的一部分，不是调优的起点。先把堆算对、把分配降下来，再谈换哪个收集器。</p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#三种收集器分别在优化什么">三种收集器分别在优化什么</a></li><li class="toc-l2"><a href="#三个问题决定选型">三个问题决定选型</a></li><li class="toc-l2"><a href="#一个实际踩过的坑">一个实际踩过的坑</a></li><li class="toc-l2"><a href="#换收集器之前先做的三件事">换收集器之前先做的三件事</a></li><li class="toc-l2"><a href="#换完之后盯什么">换完之后盯什么</a></li><li class="toc-l2"><a href="#我现在的默认选择">我现在的默认选择</a></li>
+    </ul>
+  </aside>
   </div>
 
   
@@ -89,22 +115,22 @@
 <section class="section section-gray">
   <div class="section-head"><h2>接着读</h2></div>
   <div class="card-grid">
-<a class="card post-card is-draft" href="../posts/high-cpu-investigation.html">
+<a class="card post-card" href="../posts/high-cpu-investigation.html">
   <div class="post-card-meta">
     <time datetime="2026-08-30">2026-08-30</time>
     <span class="sep">·</span><span>运行时与性能</span>
   </div>
-  <h3 class="post-card-title">一次线上 CPU 飙高的排查过程<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">一次线上 CPU 飙高的排查过程</h3>
   <p class="post-card-sub">Chasing a CPU Spike</p>
   <p class="post-card-summary">CPU 从 30% 涨到 90%，QPS 没变——这类“无缘无故变忙”的问题，通常不是用户量引起的。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/record-sealed-immutability.html">
+<a class="card post-card" href="../posts/record-sealed-immutability.html">
   <div class="post-card-meta">
     <time datetime="2026-05-31">2026-05-31</time>
     <span class="sep">·</span><span>运行时与性能</span>
   </div>
-  <h3 class="post-card-title">record、sealed 与不可变设计<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">record、sealed 与不可变设计</h3>
   <p class="post-card-sub">Records, Sealed Types, and Immutability</p>
   <p class="post-card-summary">record 不只是省掉 getter，它把「这个对象不可变」写进了类型里。配合 sealed 使用时，编译器能帮你检查遗漏的分支。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>

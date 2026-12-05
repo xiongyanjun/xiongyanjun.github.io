@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/data.html">数据与中间件</a>
       <a class="badge" href="../tag/mysql.html">MySQL</a><a class="badge" href="../tag/troubleshooting.html">排查复盘</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">连接池参数怎么配：一次连接泄漏的排查</h1>
     <p class="post-subtitle">Connection Pool Tuning and a Real Leak</p>
@@ -56,12 +56,68 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p>服务跑三天就会卡住，重启就好。最后定位到一处手动获取连接的代码没有归还。这篇记录完整排查路径，以及我后来固定使用的一组参数和监控项。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li>池大小该按什么估算，为什么不是越大越好？</li><li><code>leakDetectionThreshold</code> 这类检测机制的原理和性能代价是什么？</li><li>怎样在不改代码的情况下定位“连接被谁借走了”？</li></ul>
+<h2 id="先看现象是慢还是没有连接"><a class="anchor" href="#先看现象是慢还是没有连接" aria-hidden="true">#</a>先看现象：是“慢”还是“没有连接”</h2>
+<p>连接池耗尽的表现很有辨识度：</p>
+<ul><li>请求线程大量停在 <code>getConnection</code>，日志里出现 <code>Connection is not available, request timed out after 30000ms</code>；</li><li>数据库侧 <code>show processlist</code> 的连接数并不高，甚至低于池上限；</li><li>重启后立刻恢复，几天后再次出现。</li></ul>
+<p>第三条几乎就是泄漏的签名。真正的流量问题会随负载波动，泄漏是单调的：池子慢慢被借空，直到没有可用连接。</p>
+<h2 id="池大小不是越大越好"><a class="anchor" href="#池大小不是越大越好" aria-hidden="true">#</a>池大小不是越大越好</h2>
+<p>先算一个下限。按 Little 定律：</p>
+<figure class="code-block"><pre><code>并发连接数 ≈ QPS × 平均持有时长（秒）</code></pre></figure>
+<p>1000 QPS、每条 SQL 平均 2ms，理论上 2 个连接就够；但连接持有时间包含事务、网络往返和业务处理，实际可能要 10~20 个。再留 2 倍余量，30~50 个是比较常见的量级。</p>
+<p>上限则受数据库约束：<code>max_connections</code> 是所有应用共享的，一个服务开 200 个连接，五个服务就把数据库打满。连接数过多还会带来上下文切换和锁竞争，吞吐反而下降。<strong>池子的意义是复用和排队，不是无限扩容。</strong></p>
+<p>HikariCP 的默认值值得注意：<code>maximumPoolSize</code> 默认 10，<code>minimumIdle</code> 默认等于最大值。很多服务线上只有 10 个连接，却以为是 100，压测时怎么调都上不去。</p>
+<h2 id="泄漏检测让问题自己说出来"><a class="anchor" href="#泄漏检测让问题自己说出来" aria-hidden="true">#</a>泄漏检测：让问题自己说出来</h2>
+<p>HikariCP 有一个被低估的参数：</p>
+<figure class="code-block"><figcaption>yaml</figcaption><pre><code class="language-yaml">spring:
+  datasource:
+    hikari:
+      leak-detection-threshold: 60000</code></pre></figure>
+<p>含义是：一个连接被借出超过 60 秒还没归还，就打一条带<strong>借用点堆栈</strong>的警告。它不是强制回收，只是让你在池子耗尽前看到证据。</p>
+<p>代价是每个连接借出时要记录时间戳和堆栈，开销很小，但会占用内存。我的用法是：预发和压测环境设 30~60 秒，生产设 5~10 分钟——生产上正常的长事务（批量任务、报表）可能超过 1 分钟，阈值太短会淹没在误报里。</p>
+<p>Tomcat JDBC 的 <code>removeAbandoned</code> 是另一种思路：直接回收超时连接。它更激进，可能把正在用的连接抢走，只在确认安全时用。</p>
+<h2 id="不改代码怎么找谁借走了连接"><a class="anchor" href="#不改代码怎么找谁借走了连接" aria-hidden="true">#</a>不改代码，怎么找“谁借走了连接”</h2>
+<p><strong>第一，看池子的实时指标。</strong> Hikari 通过 Micrometer 暴露 <code>hikaricp.connections.active</code>、<code>.idle</code>、<code>.pending</code>、<code>.acquire</code>。<code>active</code> 长期等于 <code>maximumPoolSize</code>、<code>pending</code> 持续大于零，就是耗尽。</p>
+<p><strong>第二，看数据库侧。</strong> <code>show full processlist</code> 里 Sleep 很久的连接，通常就是借了没还的。结合 <code>information_schema.innodb_trx</code> 能看到长事务。</p>
+<p><strong>第三，在获取点抓栈。</strong> Arthas：</p>
+<figure class="code-block"><figcaption>bash</figcaption><pre><code class="language-bash">watch javax.sql.DataSource getConnection -x 3</code></pre></figure>
+<p>或者在测试环境用 p6spy 打印每次获取/归还。我们那次就是靠这个定位到一处 <code>Connection conn = dataSource.getConnection();</code> 之后 <code>try</code> 块里提前 <code>return</code>，<code>close()</code> 写在块尾，异常路径直接跳过。</p>
+<h2 id="修法结构性保证而不是记得关"><a class="anchor" href="#修法结构性保证而不是记得关" aria-hidden="true">#</a>修法：结构性保证，而不是“记得关”</h2>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">// 错误写法：异常或提前返回都会漏
+Connection conn = dataSource.getConnection();
+PreparedStatement ps = conn.prepareStatement(sql);
+...
+conn.close();
+
+// 正确写法：try-with-resources，编译器保证关闭
+try (Connection conn = dataSource.getConnection();
+     PreparedStatement ps = conn.prepareStatement(sql);
+     ResultSet rs = ps.executeQuery()) {
+    ...
+}</code></pre></figure>
+<p>如果是框架托管（MyBatis、JdbcTemplate），不要手动拿连接；确实需要时，用 <code>DataSourceUtils.getConnection</code> / <code>releaseConnection</code>，让 Spring 的事务上下文管理生命周期。</p>
+<h2 id="我现在固定用的一组参数"><a class="anchor" href="#我现在固定用的一组参数" aria-hidden="true">#</a>我现在固定用的一组参数</h2>
+<figure class="code-block"><figcaption>yaml</figcaption><pre><code class="language-yaml">maximum-pool-size: 30          # 按 QPS × 持有时间估算，再看数据库上限
+minimum-idle: 10               # 不要等于最大值，留出弹性
+connection-timeout: 3000       # 拿不到连接快速失败，别让线程堆 30 秒
+validation-timeout: 1000
+idle-timeout: 600000           # 10 分钟
+max-lifetime: 1800000          # 30 分钟，必须小于数据库 wait_timeout
+leak-detection-threshold: 300000</code></pre></figure>
+<p>四个要点：</p>
+<ol><li><code>connection-timeout</code> 要短。拿不到连接时，快速失败比让请求线程排队 30 秒更有价值；</li><li><code>max-lifetime</code> 必须小于 MySQL 的 <code>wait_timeout</code>，否则会拿到被服务端单方面关闭的连接；</li><li><code>minimum-idle</code> 小于最大值，避免空闲连接长期占着数据库配额；</li><li>监控 <code>pending</code> 和获取耗时，比监控“连接数”更早发现问题。</li></ol>
+<h2 id="检查清单"><a class="anchor" href="#检查清单" aria-hidden="true">#</a>检查清单</h2>
+<ul><li>池上限是否按“并发 × 持有时间”算过，而不是抄的默认值？</li><li>所有获取连接的地方是否都在 try-with-resources 里？</li><li><code>max-lifetime</code> 是否小于数据库 <code>wait_timeout</code>？</li><li>泄漏检测阈值是否按环境区分？</li><li>有没有 <code>pending</code>、<code>acquire</code> 两个指标的告警？</li></ul>
+<p>连接泄漏最难的地方是它不报错，只是慢慢把池子吃掉。<strong>让它在耗尽之前留下借用人堆栈，比事后重启有用得多。</strong></p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#先看现象是慢还是没有连接">先看现象：是“慢”还是“没有连接”</a></li><li class="toc-l2"><a href="#池大小不是越大越好">池大小不是越大越好</a></li><li class="toc-l2"><a href="#泄漏检测让问题自己说出来">泄漏检测：让问题自己说出来</a></li><li class="toc-l2"><a href="#不改代码怎么找谁借走了连接">不改代码，怎么找“谁借走了连接”</a></li><li class="toc-l2"><a href="#修法结构性保证而不是记得关">修法：结构性保证，而不是“记得关”</a></li><li class="toc-l2"><a href="#我现在固定用的一组参数">我现在固定用的一组参数</a></li><li class="toc-l2"><a href="#检查清单">检查清单</a></li>
+    </ul>
+  </aside>
   </div>
 
   
@@ -89,32 +145,32 @@
 <section class="section section-gray">
   <div class="section-head"><h2>接着读</h2></div>
   <div class="card-grid">
-<a class="card post-card is-draft" href="../posts/sharding-uncovered-queries.html">
+<a class="card post-card" href="../posts/sharding-uncovered-queries.html">
   <div class="post-card-meta">
     <time datetime="2025-04-27">2025-04-27</time>
     <span class="sep">·</span><span>数据与中间件</span>
   </div>
-  <h3 class="post-card-title">分库分表之后，那些被忽略的查询<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">分库分表之后，那些被忽略的查询</h3>
   <p class="post-card-sub">Queries You Forgot After Sharding</p>
   <p class="post-card-summary">分片键选好只是第一步。真正让人头疼的是那些「不带分片键」的查询：分页、统计、导出，还有运营随手提的需求。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/mq-idempotence.html">
+<a class="card post-card" href="../posts/mq-idempotence.html">
   <div class="post-card-meta">
     <time datetime="2024-10-13">2024-10-13</time>
     <span class="sep">·</span><span>数据与中间件</span>
   </div>
-  <h3 class="post-card-title">消息队列的幂等设计<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">消息队列的幂等设计</h3>
   <p class="post-card-sub">Idempotence in Message Queues</p>
   <p class="post-card-summary">消息队列不做重复投递的承诺，它做的是“至少一次”。所以幂等不是优化项，是使用前提。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/cache-consistency-order.html">
+<a class="card post-card" href="../posts/cache-consistency-order.html">
   <div class="post-card-meta">
     <time datetime="2024-08-25">2024-08-25</time>
     <span class="sep">·</span><span>数据与中间件</span>
   </div>
-  <h3 class="post-card-title">缓存一致性：先删缓存还是先更新数据库<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">缓存一致性：先删缓存还是先更新数据库</h3>
   <p class="post-card-sub">Cache and Database Ordering</p>
   <p class="post-card-summary">这个经典问题的正确答案不在两个选项里，而在于你愿意接受多长的不一致窗口，以及能不能给它设一个上限。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>

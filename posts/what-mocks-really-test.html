@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/craft.html">工程与思辨</a>
       <a class="badge" href="../tag/testing.html">测试</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">Mock 到底在测什么</h1>
     <p class="post-subtitle">What Mocks Really Test</p>
@@ -56,12 +56,66 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p>一次纯粹的重构——把方法拆成两个、改了内部调用顺序——让四十七个测试变红。它们全都 mock 了同一个依赖。那天我把这批测试删掉了一半，换成了两个集成测试。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li>什么样的依赖值得 mock，什么样的应该用真实实现或测试替身？</li><li><code>verify</code> 断言调用次数为什么容易和实现绑定？</li><li>一个测试应该断言“行为”还是“交互”，边界在哪里？</li></ul>
+<h2 id="mock-测的是交互不是结果"><a class="anchor" href="#mock-测的是交互不是结果" aria-hidden="true">#</a>Mock 测的是“交互”，不是“结果”</h2>
+<p>一个典型的过度 mock：</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">@Test
+void shouldCreateOrder() {
+    when(repo.save(any())).thenReturn(order);
+    when(inventory.deduct(any())).thenReturn(true);
+
+    service.create(request);
+
+    verify(repo).save(any());
+    verify(inventory).deduct(any());
+    verify(eventPublisher).publish(any());
+}</code></pre></figure>
+<p>这个测试断言的是“调用了哪些方法、调用了几次”。它不关心订单是否正确、库存是否真的扣了、事件内容对不对。<strong>只要实现换一种写法——比如合并两次调用、提前返回、换一个依赖——测试就红了，但业务行为没变。</strong></p>
+<p>这类测试的维护成本极高，保护作用极低。它测的是“代码长什么样”，不是“代码做什么”。</p>
+<h2 id="什么值得-mock"><a class="anchor" href="#什么值得-mock" aria-hidden="true">#</a>什么值得 mock</h2>
+<p>判断标准只有一个：<strong>这个依赖是否有确定性、是否昂贵、是否不受控。</strong></p>
+<p>值得 mock：</p>
+<ul><li>外部 HTTP 服务、第三方支付、短信；</li><li>时间（<code>Clock</code>）、随机数；</li><li>消息队列、邮件发送等有副作用的边界；</li><li>极慢或需要特殊环境的资源。</li></ul>
+<p>不值得 mock：</p>
+<ul><li>自己的领域对象、值对象；</li><li>简单的内部服务（用真实实现更快）；</li><li>数据库访问——用内存数据库或 Testcontainers，比 mock 更真实；</li><li>同一个包内的协作类——mock 它等于把实现细节写进测试。</li></ul>
+<h2 id="verify-的边界"><a class="anchor" href="#verify-的边界" aria-hidden="true">#</a><code>verify</code> 的边界</h2>
+<p><code>verify</code> 不是不能用，而是要想清楚“调用次数”是不是业务契约的一部分。</p>
+<p>合理的：</p>
+<ul><li>支付接口只能调用一次（防重复扣款）；</li><li>重试最多三次；</li><li>幂等场景下，重复请求不重复执行。</li></ul>
+<p>不合理的：</p>
+<ul><li>内部方法调用了几次；</li><li>先调 A 还是先调 B；</li><li>用了哪个重载。</li></ul>
+<p>前者是业务规则，后者是实现细节。<strong>断言调用次数，等于把实现顺序固化进测试。</strong></p>
+<h2 id="一个测试应该断言什么"><a class="anchor" href="#一个测试应该断言什么" aria-hidden="true">#</a>一个测试应该断言什么</h2>
+<p>优先断言“可观察的结果”：</p>
+<ul><li>返回值；</li><li>数据库/存储的最终状态；</li><li>发出的消息内容；</li><li>对外可见的状态变化。</li></ul>
+<p>其次才是交互，而且只在交互本身就是契约时。</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">// 行为断言
+Order result = service.create(request);
+assertThat(result.getStatus()).isEqualTo(CREATED);
+assertThat(orderRepo.findById(result.getId())).isPresent();
+
+// 契约断言：支付只能扣一次
+verify(paymentClient, times(1)).charge(any());</code></pre></figure>
+<h2 id="测试金字塔不是教条"><a class="anchor" href="#测试金字塔不是教条" aria-hidden="true">#</a>测试金字塔不是教条</h2>
+<p>“单元测试多、集成测试少”是默认建议，但它有个前提：单元测试要测<strong>行为</strong>，不是实现。如果单元测试全是 mock 交互，数量再多也不能给你信心。</p>
+<p>我的实际比例大概是：</p>
+<ul><li>领域逻辑：纯单元测试，不 mock；</li><li>服务层：少量集成测试，真实数据库；</li><li>外部边界：契约测试或 WireMock；</li><li>关键链路：端到端，几条就够。</li></ul>
+<h2 id="怎么清理存量"><a class="anchor" href="#怎么清理存量" aria-hidden="true">#</a>怎么清理存量</h2>
+<p>不要一次性删。我的做法：</p>
+<ol><li>找出“重构即红”的测试——它们大概率绑定了实现；</li><li>对每个测试问：它保护的业务规则是什么？答不上来就删；</li><li>能改成行为断言的，改；改不了的，用集成测试替代；</li><li>新代码评审时，把“过度 mock”作为一条明确的评审项。</li></ol>
+<p>那次清理之后，测试数量少了三成，但每次重构不再需要改几十个测试，回归时也真的能发现问题。</p>
+<h2 id="检查清单"><a class="anchor" href="#检查清单" aria-hidden="true">#</a>检查清单</h2>
+<ol><li>这个 mock 的依赖，是否真的不可控或昂贵？</li><li>测试断言的是结果，还是调用顺序/次数？</li><li>换一种实现、行为不变，这个测试会红吗？如果会，它测的是什么？</li><li>关键业务规则，有没有一条不依赖 mock 的测试保护？</li><li>新写的测试，是否能在重构时保持稳定？</li></ol>
+<p>Mock 是工具，不是目标。<strong>好的测试应该让你敢改代码，而不是让你不敢动。</strong></p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#mock-测的是交互不是结果">Mock 测的是“交互”，不是“结果”</a></li><li class="toc-l2"><a href="#什么值得-mock">什么值得 mock</a></li><li class="toc-l2"><a href="#verify-的边界">`verify` 的边界</a></li><li class="toc-l2"><a href="#一个测试应该断言什么">一个测试应该断言什么</a></li><li class="toc-l2"><a href="#测试金字塔不是教条">测试金字塔不是教条</a></li><li class="toc-l2"><a href="#怎么清理存量">怎么清理存量</a></li><li class="toc-l2"><a href="#检查清单">检查清单</a></li>
+    </ul>
+  </aside>
   </div>
 
   

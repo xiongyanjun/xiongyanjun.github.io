@@ -47,9 +47,9 @@
 </section>
 <div class="archive-body">
   <div class="row-list">
-<a class="row-item is-draft" href="../posts/high-cpu-investigation.html">
+<a class="row-item" href="../posts/high-cpu-investigation.html">
   <time datetime="2026-08-30">2026-08-30</time>
-  <span class="row-title">一次线上 CPU 飙高的排查过程<span class="badge">待写</span></span>
+  <span class="row-title">一次线上 CPU 飙高的排查过程</span>
   <span class="row-summary">CPU 从 30% 涨到 90%，QPS 没变——这类“无缘无故变忙”的问题，通常不是用户量引起的。</span>
   <span class="row-area">运行时与性能</span>
 </a>
@@ -59,15 +59,15 @@
   <span class="row-summary">启动从 2.1 秒降到 90 毫秒，内存降到四分之一。代价是构建时间翻五倍、反射要手工登记，以及排查工具基本不能用。</span>
   <span class="row-area">运行时与性能</span>
 </a>
-<a class="row-item is-draft" href="../posts/sharding-uncovered-queries.html">
+<a class="row-item" href="../posts/sharding-uncovered-queries.html">
   <time datetime="2025-04-27">2025-04-27</time>
-  <span class="row-title">分库分表之后，那些被忽略的查询<span class="badge">待写</span></span>
+  <span class="row-title">分库分表之后，那些被忽略的查询</span>
   <span class="row-summary">分片键选好只是第一步。真正让人头疼的是那些「不带分片键」的查询：分页、统计、导出，还有运营随手提的需求。</span>
   <span class="row-area">数据与中间件</span>
 </a>
-<a class="row-item is-draft" href="../posts/jit-warmup.html">
+<a class="row-item" href="../posts/jit-warmup.html">
   <time datetime="2025-03-30">2025-03-30</time>
-  <span class="row-title">JIT 预热：为什么压测数据总比线上好看<span class="badge">待写</span></span>
+  <span class="row-title">JIT 预热：为什么压测数据总比线上好看</span>
   <span class="row-summary">压测跑十分钟得到的数字，和线上跑一整天得到的数字不是同一件事。解释执行、C1、C2 三个阶段的表现差异很大。</span>
   <span class="row-area">运行时与性能</span>
 </a>
@@ -77,15 +77,15 @@
   <span class="row-summary">索引失效的说法不准确，更准确的描述是“优化器认为走索引不划算”。这十个写法都来自真实代码，每个都附了执行计划的变化和改法。</span>
   <span class="row-area">数据与中间件</span>
 </a>
-<a class="row-item is-draft" href="../posts/g1-or-zgc.html">
+<a class="row-item" href="../posts/g1-or-zgc.html">
   <time datetime="2023-06-11">2023-06-11</time>
-  <span class="row-title">G1 还是 ZGC：怎么为一个服务选垃圾收集器<span class="badge">待写</span></span>
+  <span class="row-title">G1 还是 ZGC：怎么为一个服务选垃圾收集器</span>
   <span class="row-summary">选收集器不是选“最先进的那个”，而是先回答三个问题：延迟目标多少、堆多大、机器还有多少余量。</span>
   <span class="row-area">运行时与性能</span>
 </a>
-<a class="row-item is-draft" href="../posts/hashmap-capacity-power-of-two.html">
+<a class="row-item" href="../posts/hashmap-capacity-power-of-two.html">
   <time datetime="2023-02-26">2023-02-26</time>
-  <span class="row-title">HashMap 扩容为什么必须是 2 的幂<span class="badge">待写</span></span>
+  <span class="row-title">HashMap 扩容为什么必须是 2 的幂</span>
   <span class="row-summary">不是说“位运算更快”就完了。2 的幂真正决定的是桶下标的计算方式和扩容时的元素迁移成本。</span>
   <span class="row-area">运行时与性能</span>
 </a></div>

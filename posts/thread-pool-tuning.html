@@ -135,12 +135,12 @@ ThreadPoolExecutor syncPool   = pools.of("sync");</code></pre></figure>
 <section class="section section-gray">
   <div class="section-head"><h2>接着读</h2></div>
   <div class="card-grid">
-<a class="card post-card is-draft" href="../posts/structured-concurrency.html">
+<a class="card post-card" href="../posts/structured-concurrency.html">
   <div class="post-card-meta">
     <time datetime="2026-03-29">2026-03-29</time>
     <span class="sep">·</span><span>并发与多线程</span>
   </div>
-  <h3 class="post-card-title">结构化并发：虚拟线程之后的下一个问题<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">结构化并发：虚拟线程之后的下一个问题</h3>
   <p class="post-card-sub">Structured Concurrency</p>
   <p class="post-card-summary">虚拟线程解决了“怎么创建很多线程”，结构化并发解决的是“怎么保证它们一起结束、一起失败”。后者更容易写错。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
@@ -155,12 +155,12 @@ ThreadPoolExecutor syncPool   = pools.of("sync");</code></pre></figure>
   <p class="post-card-summary">虚拟线程把「一个请求一个线程」的成本打下来了一个数量级。但它改变不了下游的容量、连接池的大小，也改变不了线程安全这件事。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/aqs-and-reentrantlock.html">
+<a class="card post-card" href="../posts/aqs-and-reentrantlock.html">
   <div class="post-card-meta">
     <time datetime="2024-04-28">2024-04-28</time>
     <span class="sep">·</span><span>并发与多线程</span>
   </div>
-  <h3 class="post-card-title">AQS 与 ReentrantLock：为什么需要它<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">AQS 与 ReentrantLock：为什么需要它</h3>
   <p class="post-card-sub">AQS and ReentrantLock</p>
   <p class="post-card-summary">用 synchronized 能做的事，为什么要再加一套锁？差别在可中断、可超时、可公平——以及它们在有界队列和背压场景里的价值。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>

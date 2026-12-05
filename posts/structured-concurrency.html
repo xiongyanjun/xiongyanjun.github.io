@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/concurrency.html">并发与多线程</a>
       <a class="badge" href="../tag/virtual-threads.html">虚拟线程</a><a class="badge" href="../tag/concurrency.html">并发</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">结构化并发：虚拟线程之后的下一个问题</h1>
     <p class="post-subtitle">Structured Concurrency</p>
@@ -56,12 +56,67 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p>一次并行调用三个下游的接口，其中一个超时后我们返回了降级结果，但另外两个任务还在跑，最后把连接池占满了。虚拟线程让创建线程变便宜，也让“忘记处理失败的子任务”这件事更常见。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li><code>StructuredTaskScope</code> 的两种关闭策略分别适合什么场景？</li><li>一个子任务失败时，其他任务应该被取消还是继续跑完？</li><li>结构化并发与 <code>CompletableFuture</code> 组合在使用上的差异是什么？</li></ul>
+<h2 id="问题子任务的生命周期没有主人"><a class="anchor" href="#问题子任务的生命周期没有主人" aria-hidden="true">#</a>问题：子任务的生命周期没有主人</h2>
+<p><code>CompletableFuture</code> 的写法：</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">CompletableFuture&lt;A&gt; a = CompletableFuture.supplyAsync(() -&gt; callA());
+CompletableFuture&lt;B&gt; b = CompletableFuture.supplyAsync(() -&gt; callB());
+CompletableFuture&lt;C&gt; c = CompletableFuture.supplyAsync(() -&gt; callC());
+
+// 只要 A 失败就返回降级
+return a.handle((r, ex) -&gt; ex != null ? fallback() : r).join();</code></pre></figure>
+<p>问题：</p>
+<ul><li>B、C 没人取消，继续占用线程和连接；</li><li>如果外层请求已经返回，B、C 的结果无人接收，异常被吞；</li><li>任务之间没有“同一个作用域”的概念，无法统一超时、统一清理。</li></ul>
+<p><strong>虚拟线程让“起一个任务”变得几乎没有成本，于是这种泄漏会更多，而不是更少。</strong></p>
+<h2 id="structuredtaskscope-的两种策略"><a class="anchor" href="#structuredtaskscope-的两种策略" aria-hidden="true">#</a>StructuredTaskScope 的两种策略</h2>
+<p>JDK 21 的预览 API：</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">try (var scope = new StructuredTaskScope.ShutdownOnFailure()) {
+    Subtask&lt;A&gt; a = scope.fork(() -&gt; callA());
+    Subtask&lt;B&gt; b = scope.fork(() -&gt; callB());
+
+    scope.join();            // 等所有子任务
+    scope.throwIfFailed();   // 有失败就抛出
+
+    return combine(a.get(), b.get());
+}</code></pre></figure>
+<p>两种内置策略：</p>
+<ul><li><strong>ShutdownOnFailure</strong>：任一子任务失败，取消其余，适合“全部成功才有意义”的场景；</li><li><strong>ShutdownOnSuccess</strong>：任一子任务成功，取消其余，适合“多源竞速”，比如同时查本地缓存和远程。</li></ul>
+<p>关键点是 <strong>try-with-resources 的作用域</strong>：离开代码块时，所有子任务要么完成，要么被取消，不会留下孤儿线程。这是 <code>CompletableFuture</code> 给不了的保证。</p>
+<h2 id="失败时该取消还是继续"><a class="anchor" href="#失败时该取消还是继续" aria-hidden="true">#</a>失败时该取消还是继续</h2>
+<p>不是所有场景都该“一个失败全取消”：</p>
+<ul><li>查询多个下游拼装结果：一个失败可以降级，其余继续，用 <code>ShutdownOnFailure</code> 但自己处理异常；</li><li>写多个系统：一个失败要回滚，必须全取消；</li><li>竞速查询：谁先返回用谁，其余取消，用 <code>ShutdownOnSuccess</code>；</li><li>批量任务：单个失败不影响其他，用普通 scope，收集每个任务的结果。</li></ul>
+<p><strong>默认应该是“失败即取消”</strong>，因为继续跑通常只是浪费资源。要“继续”，必须有明确的业务理由。</p>
+<h2 id="和-completablefuture-的差异"><a class="anchor" href="#和-completablefuture-的差异" aria-hidden="true">#</a>和 CompletableFuture 的差异</h2>
+<div class="table-wrap"><table><thead><tr><th>维度</th><th>CompletableFuture</th><th>StructuredTaskScope</th></tr></thead><tbody><tr><td>生命周期</td><td>分散，无统一作用域</td><td>作用域内统一管理</td></tr><tr><td>取消</td><td>手动 <code>cancel</code>，容易漏</td><td>关闭 scope 自动取消</td></tr><tr><td>异常</td><td>容易吞，需要终点</td><td><code>throwIfFailed</code> 统一处理</td></tr><tr><td>组合</td><td>灵活但复杂</td><td>结构清晰，表达力较弱</td></tr><tr><td>成熟度</td><td>稳定</td><td>JDK 21 预览</td></tr></tbody></table></div>
+<p>我的判断：<strong>新代码里的“并行调用多个下游”，优先用结构化并发</strong>；复杂的异步编排、回调链，仍然用 <code>CompletableFuture</code>。两者可以混用，但不要在一个作用域里混得太深。</p>
+<h2 id="虚拟线程下的注意事项"><a class="anchor" href="#虚拟线程下的注意事项" aria-hidden="true">#</a>虚拟线程下的注意事项</h2>
+<ul><li><strong>不要池化虚拟线程</strong>：每个任务一个虚拟线程，<code>Executors.newVirtualThreadPerTaskExecutor()</code> 就是为这个场景设计的；</li><li><strong><code>synchronized</code> 会 pin 住载体线程</strong>：JDK 21 里在 <code>synchronized</code> 块中阻塞会占住平台线程，用 <code>ReentrantLock</code> 替代；</li><li><strong>ThreadLocal 要清理</strong>：虚拟线程数量大，ThreadLocal 不清理会放大内存；考虑用 ScopedValue（预览）；</li><li><strong>连接池要限流</strong>：虚拟线程很便宜，但数据库连接不是。并发上去了，池子会成为新瓶颈，必须配信号量或池上限。</li></ul>
+<h2 id="一个实际改造"><a class="anchor" href="#一个实际改造" aria-hidden="true">#</a>一个实际改造</h2>
+<p>原来的并行查询：</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">CompletableFuture&lt;Price&gt; p = CompletableFuture.supplyAsync(() -&gt; priceService.get(id));
+CompletableFuture&lt;Stock&gt; s = CompletableFuture.supplyAsync(() -&gt; stockService.get(id));
+return p.thenCombine(s, this::assemble).get(2, SECONDS);</code></pre></figure>
+<p>改成：</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">try (var scope = new StructuredTaskScope.ShutdownOnFailure()) {
+    var p = scope.fork(() -&gt; priceService.get(id));
+    var s = scope.fork(() -&gt; stockService.get(id));
+    scope.joinUntil(Instant.now().plusSeconds(2));
+    scope.throwIfFailed();
+    return assemble(p.get(), s.get());
+}</code></pre></figure>
+<p>超时后 scope 关闭，两个子任务都被取消，连接立即释放。改造后，下游超时导致的连接池耗尽没有再出现。</p>
+<h2 id="检查清单"><a class="anchor" href="#检查清单" aria-hidden="true">#</a>检查清单</h2>
+<ol><li>并行任务的失败，是否会取消其余任务？</li><li>外层请求结束后，子任务是否还在跑？</li><li>超时是否作用在整个作用域，而不是单个 future？</li><li>虚拟线程是否避开了 <code>synchronized</code> 长块？</li><li>下游资源（连接、信号量）是否有限流？</li></ol>
+<p>结构化并发的价值，不是让代码更短，而是<strong>让“任务的生命周期”有一个明确的主人</strong>。虚拟线程把线程变便宜了，我们更需要这种纪律。</p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#问题子任务的生命周期没有主人">问题：子任务的生命周期没有主人</a></li><li class="toc-l2"><a href="#structuredtaskscope-的两种策略">StructuredTaskScope 的两种策略</a></li><li class="toc-l2"><a href="#失败时该取消还是继续">失败时该取消还是继续</a></li><li class="toc-l2"><a href="#和-completablefuture-的差异">和 CompletableFuture 的差异</a></li><li class="toc-l2"><a href="#虚拟线程下的注意事项">虚拟线程下的注意事项</a></li><li class="toc-l2"><a href="#一个实际改造">一个实际改造</a></li><li class="toc-l2"><a href="#检查清单">检查清单</a></li>
+    </ul>
+  </aside>
   </div>
 
   
@@ -99,22 +154,22 @@
   <p class="post-card-summary">虚拟线程把「一个请求一个线程」的成本打下来了一个数量级。但它改变不了下游的容量、连接池的大小，也改变不了线程安全这件事。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/aqs-and-reentrantlock.html">
+<a class="card post-card" href="../posts/aqs-and-reentrantlock.html">
   <div class="post-card-meta">
     <time datetime="2024-04-28">2024-04-28</time>
     <span class="sep">·</span><span>并发与多线程</span>
   </div>
-  <h3 class="post-card-title">AQS 与 ReentrantLock：为什么需要它<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">AQS 与 ReentrantLock：为什么需要它</h3>
   <p class="post-card-sub">AQS and ReentrantLock</p>
   <p class="post-card-summary">用 synchronized 能做的事，为什么要再加一套锁？差别在可中断、可超时、可公平——以及它们在有界队列和背压场景里的价值。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/completablefuture-exceptions.html">
+<a class="card post-card" href="../posts/completablefuture-exceptions.html">
   <div class="post-card-meta">
     <time datetime="2024-03-24">2024-03-24</time>
     <span class="sep">·</span><span>并发与多线程</span>
   </div>
-  <h3 class="post-card-title">CompletableFuture 的异常处理陷阱<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">CompletableFuture 的异常处理陷阱</h3>
   <p class="post-card-sub">Exception Handling in CompletableFuture</p>
   <p class="post-card-summary">忘了 get 的 CompletableFuture，异常会像不存在一样消失。异步链路里“错误被吞掉”是默认行为，不是意外。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>

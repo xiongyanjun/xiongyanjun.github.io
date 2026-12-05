@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/concurrency.html">并发与多线程</a>
       <a class="badge" href="../tag/concurrency.html">并发</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">AQS 与 ReentrantLock：为什么需要它</h1>
     <p class="post-subtitle">AQS and ReentrantLock</p>
@@ -56,12 +56,88 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p><code>ReentrantLock</code> 常被当成“更高级的 synchronized”，但它真正的价值在于把“等待”变成了一个可以被中断、可以被限时的动作。这篇用一个有界缓冲区的实现说明这种能力在什么时候是必需的。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li><code>tryLock(timeout)</code> 在什么场景下比阻塞等待更安全？</li><li>AQS 的 state 与等待队列如何协同，条件变量是怎么挂上去的？</li><li>公平锁为什么吞吐更低，什么情况下值得付出这个代价？</li></ul>
+<h2 id="先看-synchronized-做不到什么"><a class="anchor" href="#先看-synchronized-做不到什么" aria-hidden="true">#</a>先看 synchronized 做不到什么</h2>
+<p><code>synchronized</code> 拿到锁之前只能等，等多久、能不能取消，都不由你决定。它还有两个限制：</p>
+<ul><li>不能尝试获取：要么阻塞，要么进去；</li><li>只有一个等待队列：想区分“队列不满”和“队列不空”，只能 <code>notifyAll()</code> 把所有线程叫醒再抢。</li></ul>
+<p><code>ReentrantLock</code> 补上的正是这三点：</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">lock.tryLock();                       // 立即返回
+lock.tryLock(200, TimeUnit.MILLISECONDS);  // 限时等待
+lock.lockInterruptibly();             // 可被中断</code></pre></figure>
+<p>在有界队列、连接池、网关限流这类<strong>资源有限、必须背压</strong>的场景里，这三点不是锦上添花，而是避免雪崩的前提。</p>
+<h2 id="aqs-在做什么"><a class="anchor" href="#aqs-在做什么" aria-hidden="true">#</a>AQS 在做什么</h2>
+<p>AQS 的核心只有两样东西：一个 <code>volatile int state</code>，和一个 CLH 变体的双向等待队列。</p>
+<ul><li><code>state</code> 表示资源状态。<code>ReentrantLock</code> 用它记重入次数，<code>Semaphore</code> 用它记剩余许可，<code>CountDownLatch</code> 用它记倒计数；</li><li>获取失败的线程被包装成 Node，挂到队列尾部，然后 <code>park</code>；</li><li>释放时修改 state，并唤醒后继节点。</li></ul>
+<p>子类只需要实现 <code>tryAcquire</code> / <code>tryRelease</code> 这几个钩子，排队、阻塞、唤醒的逻辑由 AQS 统一处理。这就是它能把“锁”和“同步器”抽象出来的原因。</p>
+<p>条件变量是另一条队列。<code>Condition.await()</code> 会把当前线程从等待队列移到条件队列，并完全释放锁；<code>signal()</code> 把它移回等待队列，等重新拿到锁才返回。<strong>一个 Lock 可以有多个 Condition，这是它比 <code>synchronized</code> 的 <code>wait/notify</code> 更强的地方。</strong></p>
+<h2 id="用两个条件实现有界缓冲区"><a class="anchor" href="#用两个条件实现有界缓冲区" aria-hidden="true">#</a>用两个条件实现有界缓冲区</h2>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">public class BoundedBuffer&lt;T&gt; {
+    private final Object[] items;
+    private int putIndex, takeIndex, count;
+
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Condition notFull = lock.newCondition();
+    private final Condition notEmpty = lock.newCondition();
+
+    public void put(T x) throws InterruptedException {
+        lock.lockInterruptibly();
+        try {
+            while (count == items.length) {
+                notFull.await();          // 满了，等“不满”
+            }
+            items[putIndex] = x;
+            putIndex = (putIndex + 1) % items.length;
+            count++;
+            notEmpty.signal();            // 只叫醒一个消费者
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public T take() throws InterruptedException {
+        lock.lockInterruptibly();
+        try {
+            while (count == 0) {
+                notEmpty.await();
+            }
+            T x = (T) items[takeIndex];
+            takeIndex = (takeIndex + 1) % items.length;
+            count--;
+            notFull.signal();
+            return x;
+        } finally {
+            lock.unlock();
+        }
+    }
+}</code></pre></figure>
+<p>三个细节值得注意：</p>
+<ul><li><strong><code>while</code> 而不是 <code>if</code></strong>：被唤醒后要重新检查条件，防止虚假唤醒和竞争；</li><li><strong><code>signal</code> 而不是 <code>signalAll</code></strong>：条件分离后，只需叫醒对方队列里的一个线程，减少无效唤醒；</li><li><strong><code>lockInterruptibly</code> + <code>finally unlock</code></strong>：等待可取消，锁一定释放。</li></ul>
+<h2 id="公平锁为什么慢"><a class="anchor" href="#公平锁为什么慢" aria-hidden="true">#</a>公平锁为什么慢</h2>
+<p>公平锁在 <code>tryAcquire</code> 里多了一步 <code>hasQueuedPredecessors()</code>：队列里有人排队时，新来的线程不能插队。这保证了顺序，但代价是吞吐下降——线程切换更频繁，且刚释放锁的线程往往缓存还热，却被要求让给队首。</p>
+<p>我的用法：<strong>默认非公平</strong>。只有对顺序有明确要求（比如按提交顺序处理的任务队列）才用公平锁。绝大多数业务锁要的是吞吐，不是严格 FIFO。</p>
+<h2 id="trylock-的真正用途"><a class="anchor" href="#trylock-的真正用途" aria-hidden="true">#</a>tryLock 的真正用途</h2>
+<p><code>tryLock(timeout)</code> 最大的价值不是“性能”，而是<strong>打破死锁</strong>：</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">if (from.tryLock(100, MILLISECONDS)) {
+    try {
+        if (to.tryLock(100, MILLISECONDS)) {
+            try { transfer(from, to); }
+            finally { to.unlock(); }
+        }
+    } finally { from.unlock(); }
+}</code></pre></figure>
+<p>拿不到第二把锁就释放第一把，退避后重试。这样即使两个线程以相反顺序转账，也不会永久互等。这是 <code>synchronized</code> 给不了的能力。</p>
+<h2 id="使用建议"><a class="anchor" href="#使用建议" aria-hidden="true">#</a>使用建议</h2>
+<ul><li>读多写少且不需要超时：<code>synchronized</code> 更简单，JVM 还会持续优化；</li><li>需要超时、中断、公平、多条件：用 <code>ReentrantLock</code>；</li><li>读远多于写：考虑 <code>StampedLock</code> 的乐观读，但它不可重入，用法要谨慎；</li><li>无论用哪个，<code>unlock</code> 必须放 <code>finally</code>，且只在成功 <code>lock</code> 之后调用。</li></ul>
+<p>AQS 不是让你自己写锁的框架，而是理解 <code>ReentrantLock</code>、<code>Semaphore</code>、<code>CountDownLatch</code> 为什么长这样的钥匙。理解了 state 和队列，这些类的行为就都能推出来。</p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#先看-synchronized-做不到什么">先看 synchronized 做不到什么</a></li><li class="toc-l2"><a href="#aqs-在做什么">AQS 在做什么</a></li><li class="toc-l2"><a href="#用两个条件实现有界缓冲区">用两个条件实现有界缓冲区</a></li><li class="toc-l2"><a href="#公平锁为什么慢">公平锁为什么慢</a></li><li class="toc-l2"><a href="#trylock-的真正用途">tryLock 的真正用途</a></li><li class="toc-l2"><a href="#使用建议">使用建议</a></li>
+    </ul>
+  </aside>
   </div>
 
   
@@ -89,12 +165,12 @@
 <section class="section section-gray">
   <div class="section-head"><h2>接着读</h2></div>
   <div class="card-grid">
-<a class="card post-card is-draft" href="../posts/structured-concurrency.html">
+<a class="card post-card" href="../posts/structured-concurrency.html">
   <div class="post-card-meta">
     <time datetime="2026-03-29">2026-03-29</time>
     <span class="sep">·</span><span>并发与多线程</span>
   </div>
-  <h3 class="post-card-title">结构化并发：虚拟线程之后的下一个问题<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">结构化并发：虚拟线程之后的下一个问题</h3>
   <p class="post-card-sub">Structured Concurrency</p>
   <p class="post-card-summary">虚拟线程解决了“怎么创建很多线程”，结构化并发解决的是“怎么保证它们一起结束、一起失败”。后者更容易写错。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
@@ -109,12 +185,12 @@
   <p class="post-card-summary">虚拟线程把「一个请求一个线程」的成本打下来了一个数量级。但它改变不了下游的容量、连接池的大小，也改变不了线程安全这件事。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/completablefuture-exceptions.html">
+<a class="card post-card" href="../posts/completablefuture-exceptions.html">
   <div class="post-card-meta">
     <time datetime="2024-03-24">2024-03-24</time>
     <span class="sep">·</span><span>并发与多线程</span>
   </div>
-  <h3 class="post-card-title">CompletableFuture 的异常处理陷阱<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">CompletableFuture 的异常处理陷阱</h3>
   <p class="post-card-sub">Exception Handling in CompletableFuture</p>
   <p class="post-card-summary">忘了 get 的 CompletableFuture，异常会像不存在一样消失。异步链路里“错误被吞掉”是默认行为，不是意外。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>

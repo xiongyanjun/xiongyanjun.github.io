@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/craft.html">工程与思辨</a>
       <a class="badge" href="../tag/career.html">职业与判断</a><a class="badge" href="../tag/toolchain.html">构建与工具链</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">AI 辅助写 Java：哪些环节真的省时间</h1>
     <p class="post-subtitle">AI-Assisted Java Development</p>
@@ -56,12 +56,42 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p>我统计了一个月里模型帮上忙的场景和没帮上忙的场景。结论有点平淡：省下的时间集中在几类重复劳动上，而我原本以为最耗时的部分——定位一个线上问题——基本还是靠自己。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li>哪些任务适合交给模型，哪些必须自己做，分界线在哪里？</li><li>生成代码的验证成本体现在哪些地方，怎么把它降下来？</li><li>长期使用会不会削弱自己读源码和排查问题的能力？</li></ul>
+<h2 id="真的省时间的四类事"><a class="anchor" href="#真的省时间的四类事" aria-hidden="true">#</a>真的省时间的四类事</h2>
+<p><strong>一、样板代码。</strong> DTO、Mapper、Converter、单元测试的骨架。这类代码结构固定、边界清楚，生成后改几个字段就能用。省下的不是打字时间，是“进入状态”的时间。</p>
+<p><strong>二、翻源码和查 API。</strong> “这个类在 JDK 几加进来的”“Spring 这个注解的默认值是什么”——以前要翻文档或源码，现在问一句就有线索。注意是“线索”，关键结论我仍会去源码确认。</p>
+<p><strong>三、写测试数据。</strong> 构造一批边界数据、生成 JSON fixture、补几个用例分支，很快。尤其是“帮我想还有哪些边界”，它列得比我全。</p>
+<p><strong>四、解释陌生代码。</strong> 接手老模块时，让它先概括一段逻辑，再自己对照源码验证，比从头读快。</p>
+<h2 id="不太省时间的三类事"><a class="anchor" href="#不太省时间的三类事" aria-hidden="true">#</a>不太省时间的三类事</h2>
+<p><strong>一、线上问题定位。</strong> 它能看到我贴的日志和栈，但看不到监控曲线、发布记录、上下游状态。给的建议大多是“检查连接池”“看看 GC”，方向对，但没有增量。真正的定位还是靠对照时间线、缩小范围、验证假设。</p>
+<p><strong>二、架构与选型。</strong> 它会给你一个“面面俱到”的方案，但不会替你承担取舍。用 Redis 还是本地缓存、拆不拆服务，这些判断依赖团队、成本、历史包袱，模型没有这些上下文。</p>
+<p><strong>三、跨模块改动。</strong> 涉及多个仓库、隐式约定、历史兼容的改动，它容易“局部正确、整体错位”。我遇到过它顺手删掉一段“看起来多余”的兼容代码，而那段代码是给一个已下线系统留的。</p>
+<h2 id="验证成本才是关键"><a class="anchor" href="#验证成本才是关键" aria-hidden="true">#</a>验证成本才是关键</h2>
+<p>生成快了，验证没快，整体就没快。我的做法是把验证成本压到最低：</p>
+<ul><li><strong>小步生成</strong>：一次只让它改一个方法或一个文件，不要“帮我重构这个模块”；</li><li><strong>先写测试再生成</strong>：有测试兜底，改错了立刻知道；</li><li><strong>要求它解释改动</strong>：说不清为什么改，就不采纳；</li><li><strong>用编译器和静态检查兜底</strong>：类型、空指针、未使用变量，让工具先过一遍。</li></ul>
+<p>一个反直觉的结论：<strong>给模型的上下文越完整，验证成本越低。</strong> 把模块职责、约定、典型写法写清楚，比反复纠正它的输出更省时间。</p>
+<h2 id="会不会削弱能力"><a class="anchor" href="#会不会削弱能力" aria-hidden="true">#</a>会不会削弱能力</h2>
+<p>短期看，会。长期看，取决于你怎么用。</p>
+<p>如果把它当“代写”，只看结果不看成因，读源码和排查问题的能力会退化——因为你跳过了“推导”的过程。</p>
+<p>如果把它当“结对”，让它先给方案、你判断、再让它执行，能力反而会增强：你获得了更多候选方案，判断的机会也更多。</p>
+<p>我给自己定的规则：</p>
+<ul><li>关键路径的代码，必须自己能讲清每一行为什么这么写；</li><li>线上问题，先自己形成假设，再问它有没有遗漏；</li><li>每月至少有一次完全不借助模型，从零写一个模块。</li></ul>
+<h2 id="一个月的实际账"><a class="anchor" href="#一个月的实际账" aria-hidden="true">#</a>一个月的实际账</h2>
+<p>粗略统计（按任务数，不是精确计时）：</p>
+<div class="table-wrap"><table><thead><tr><th>场景</th><th>占比</th><th>是否省时间</th></tr></thead><tbody><tr><td>样板/测试数据</td><td>35%</td><td>明显</td></tr><tr><td>查 API/读代码</td><td>25%</td><td>中等</td></tr><tr><td>排查问题</td><td>25%</td><td>几乎不省</td></tr><tr><td>设计/选型</td><td>15%</td><td>不省，甚至更慢</td></tr></tbody></table></div>
+<p>省下来的时间，大部分被“验证和返工”吃掉了。真正净收益可能只有 10%~20%，而且集中在低风险任务上。</p>
+<h2 id="检查清单"><a class="anchor" href="#检查清单" aria-hidden="true">#</a>检查清单</h2>
+<ol><li>这次任务，模型能看到的上下文够不够？</li><li>生成结果有没有测试或编译检查兜底？</li><li>我能不能解释每一处改动的原因？</li><li>这是“重复劳动”还是“需要判断”的任务？</li><li>关键模块，我是否还保留独立完成的能力？</li></ol>
+<p>AI 辅助写代码的价值，不是“替你写”，而是<strong>把你从重复劳动里捞出来，让你有时间做判断</strong>。如果捞出来之后还是接着写更多代码，那这笔账就没算过来。</p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#真的省时间的四类事">真的省时间的四类事</a></li><li class="toc-l2"><a href="#不太省时间的三类事">不太省时间的三类事</a></li><li class="toc-l2"><a href="#验证成本才是关键">验证成本才是关键</a></li><li class="toc-l2"><a href="#会不会削弱能力">会不会削弱能力</a></li><li class="toc-l2"><a href="#一个月的实际账">一个月的实际账</a></li><li class="toc-l2"><a href="#检查清单">检查清单</a></li>
+    </ul>
+  </aside>
   </div>
 
   

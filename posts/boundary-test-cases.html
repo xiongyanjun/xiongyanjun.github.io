@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/craft.html">工程与思辨</a>
       <a class="badge" href="../tag/testing.html">测试</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">边界用例：我为什么还在写那些「没用」的测试</h1>
     <p class="post-subtitle">Boundary Test Cases</p>
@@ -56,12 +56,55 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p>翻了一遍线上缺陷记录，发现三分之一的问题都能追溯到同一类输入：数量为 0、刚好等于阈值、时间跨过零点。这些用例在上线前几乎没人写。这篇是我现在的边界清单。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li>什么情况下一个接口值得写边界用例，什么情况下是浪费时间？</li><li>怎么把“边界”这件事从个人经验变成团队约定？</li><li>属性测试（property-based testing）能否替代手工枚举边界？</li></ul>
+<h2 id="为什么边界总被漏掉"><a class="anchor" href="#为什么边界总被漏掉" aria-hidden="true">#</a>为什么边界总被漏掉</h2>
+<p>因为正常路径是“想得到”的，边界是“想不到”的。写测试时，人脑子里跑的是主流程：有数据、有用户、时间正常。而线上跑的是真实世界：空列表、重复提交、跨月、夏令时、刚好等于限额。</p>
+<p>还有一个原因：<strong>边界用例写起来不“漂亮”</strong>。一个 <code>assertThat(service.calc(0)).isZero()</code> 看起来像凑数，评审时也容易被问“这有什么用”。直到它真的拦住一次事故。</p>
+<h2 id="我的边界清单"><a class="anchor" href="#我的边界清单" aria-hidden="true">#</a>我的边界清单</h2>
+<p>按输入类型分，写新接口时逐条过：</p>
+<p><strong>数量</strong></p>
+<ul><li>0 个、1 个、2 个；</li><li>刚好等于阈值、阈值 -1、阈值 +1；</li><li>超过最大限制；</li><li>重复元素、全相同元素。</li></ul>
+<p><strong>字符串</strong></p>
+<ul><li>空串、空白串、超长串；</li><li>含 emoji、中文、特殊字符；</li><li>前后空格、全角/半角；</li><li>null。</li></ul>
+<p><strong>时间</strong></p>
+<ul><li>跨天、跨月、跨年；</li><li>月末 23:59:59、闰年 2 月 29 日；</li><li>时区转换、夏令时切换；</li><li>时间倒序、相同时间戳。</li></ul>
+<p><strong>金额与数值</strong></p>
+<ul><li>0、负数、小数精度；</li><li>分转元、元转分的舍入；</li><li>极大值、溢出边界；</li><li>除数为 0。</li></ul>
+<p><strong>状态与并发</strong></p>
+<ul><li>重复提交、并发修改；</li><li>状态机非法跃迁；</li><li>超时后重试；</li><li>部分成功、部分失败。</li></ul>
+<p><strong>集合与分页</strong></p>
+<ul><li>空结果、单条结果；</li><li>最后一页不满、页码越界；</li><li>排序字段相同；</li><li>深度分页。</li></ul>
+<h2 id="哪些值得写哪些是浪费"><a class="anchor" href="#哪些值得写哪些是浪费" aria-hidden="true">#</a>哪些值得写，哪些是浪费</h2>
+<p>不是所有接口都值得全套。判断标准：</p>
+<ul><li><strong>有外部输入</strong>：用户输入、第三方回调、消息内容——值得；</li><li><strong>涉及金额、库存、状态机</strong>：必须；</li><li><strong>纯内部计算、输入可控</strong>：挑关键边界即可；</li><li><strong>一次性脚本</strong>：不写。</li></ul>
+<p>一个实用原则：<strong>每个 bug 修复，补一个能复现它的测试。</strong> 这比预先枚举所有边界更可持续。</p>
+<h2 id="从个人经验变成团队约定"><a class="anchor" href="#从个人经验变成团队约定" aria-hidden="true">#</a>从个人经验变成团队约定</h2>
+<p>个人清单只能保护自己写的代码。要变成团队能力，需要三件事：</p>
+<ol><li><strong>模板</strong>：在 PR 模板里加一行“边界用例：已覆盖 / 不适用（原因）”；</li><li><strong>评审项</strong>：评审时明确问“0 和最大值测了吗”；</li><li><strong>公共用例库</strong>：把常用的边界构造器抽成测试工具类，降低写的成本。</li></ol>
+<p>我们后来做了一个 <code>BoundaryFixtures</code>，提供空列表、单元素、极值、跨天时间等构造方法。写边界测试从“想半天”变成“调一个方法”，覆盖率明显上去。</p>
+<h2 id="属性测试能不能替代"><a class="anchor" href="#属性测试能不能替代" aria-hidden="true">#</a>属性测试能不能替代</h2>
+<p>属性测试（property-based testing）用生成器随机造输入，验证“对所有输入都成立的性质”。它擅长发现你没想到的组合：</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">@Property
+void 金额拆分后总和不变(@ForAll @Positive BigDecimal amount) {
+    var parts = split(amount, 3);
+    assertThat(parts.stream().reduce(BigDecimal.ZERO, BigDecimal::add))
+        .isEqualByComparingTo(amount);
+}</code></pre></figure>
+<p>但它不能替代手写边界：</p>
+<ul><li>生成器未必覆盖“刚好等于阈值”这种精确点；</li><li>失败后要复现和缩小（shrinking），成本较高；</li><li>业务语义的边界（比如“跨月不能重复计费”）还是要人来定义。</li></ul>
+<p>我的用法：<strong>属性测试找意外，手写用例锁关键边界</strong>。两者互补，不互相替代。</p>
+<h2 id="检查清单"><a class="anchor" href="#检查清单" aria-hidden="true">#</a>检查清单</h2>
+<ol><li>新接口是否至少覆盖 0、1、最大值、null？</li><li>时间相关的逻辑，是否测了跨天和时区？</li><li>金额计算是否测了舍入和精度？</li><li>每个线上 bug 修复，是否补了复现测试？</li><li>团队是否有边界用例的模板和公共工具？</li></ol>
+<p>边界测试的特点是：<strong>写的时候觉得多余，出事时觉得太少。</strong> 它保护的不是“代码能跑”，而是“代码在真实世界里不会悄悄算错”。</p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#为什么边界总被漏掉">为什么边界总被漏掉</a></li><li class="toc-l2"><a href="#我的边界清单">我的边界清单</a></li><li class="toc-l2"><a href="#哪些值得写哪些是浪费">哪些值得写，哪些是浪费</a></li><li class="toc-l2"><a href="#从个人经验变成团队约定">从个人经验变成团队约定</a></li><li class="toc-l2"><a href="#属性测试能不能替代">属性测试能不能替代</a></li><li class="toc-l2"><a href="#检查清单">检查清单</a></li>
+    </ul>
+  </aside>
   </div>
 
   

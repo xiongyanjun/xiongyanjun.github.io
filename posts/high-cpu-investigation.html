@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/jvm.html">运行时与性能</a>
       <a class="badge" href="../tag/performance.html">性能调优</a><a class="badge" href="../tag/troubleshooting.html">排查复盘</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">一次线上 CPU 飙高的排查过程</h1>
     <p class="post-subtitle">Chasing a CPU Spike</p>
@@ -56,12 +56,86 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p>监控告警的时候，四个实例里有两个 CPU 打满，但流量曲线平得像一条直线。这类问题往往指向两个方向：定时任务或后台线程变忙，或者某段代码的执行路径变了。这篇记录定位过程。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li>如何区分“业务流量导致的忙”和“后台任务导致的忙”？</li><li>火焰图怎么读，顶部宽条一定是问题所在吗？</li><li>常见的后台 CPU 消耗源有哪些，如何快速排查？</li></ul>
+<h2 id="先分清是流量忙还是后台忙"><a class="anchor" href="#先分清是流量忙还是后台忙" aria-hidden="true">#</a>先分清：是流量忙，还是后台忙</h2>
+<p>CPU 高的时候，最容易犯的错是直接去看接口耗时。如果 QPS 没变、p99 也没明显变化，业务线程大概率不是元凶——它们只是被抢了 CPU 的受害者。</p>
+<p>我固定先做一件事：把进程里每个线程的 CPU 占用拉出来看。</p>
+<figure class="code-block"><figcaption>bash</figcaption><pre><code class="language-bash"># 找出进程里最耗 CPU 的线程，按 CPU 排序取前 10
+top -Hp 12345 -b -n 1 | head -20
+
+# 拿到线程 ID 后转成十六进制，用于和 jstack 对齐
+printf '%x\n' 12358</code></pre></figure>
+<p>当时的结果很集中：排在前面的不是 <code>http-nio-8080-exec-*</code>，而是两个 <code>pool-3-thread-*</code>。业务线程池安安静静，后台线程池烧掉了接近两个核。</p>
+<p>到这一步，方向已经定了：<strong>不是流量问题，是后台任务问题</strong>。剩下的是找出它在干什么。</p>
+<h2 id="火焰图宽条不等于问题"><a class="anchor" href="#火焰图宽条不等于问题" aria-hidden="true">#</a>火焰图：宽条不等于问题</h2>
+<p>确认是哪个线程之后，下一步是看它把时间花在哪。我用 async-profiler 采 60 秒 CPU：</p>
+<figure class="code-block"><figcaption>bash</figcaption><pre><code class="language-bash">./profiler.sh -d 60 -e cpu -f /tmp/cpu.html 12345</code></pre></figure>
+<p>打开火焰图，第一眼看到的是顶部一条很宽的 <code>java.util.regex.Pattern.compile</code>，下面挂着 <code>String.split</code>。按照“宽条就是热点”的直觉，这里就该动手了。</p>
+<p>但火焰图有个容易忽略的前提：<strong>它回答的是“CPU 花在哪”，不是“哪里写错了”。</strong> 一个每分钟跑一次、每次跑 40 秒的任务，在 60 秒的采样窗口里会显得比真正的问题还大；反过来，一个每秒都跑、每次只花 1 毫秒的代码路径，可能宽得理所当然。</p>
+<p>所以我一般会连着看三件事：</p>
+<ol><li><strong>采样窗口对不对得上告警时间。</strong> 这次我把窗口从 60 秒拉到 10 分钟，宽条的比例没变，说明它不是偶发任务，而是持续在跑。</li><li><strong>宽条下面的调用链是不是业务入口。</strong> 如果顶端是 <code>G1 Young RemSet</code>、<code>JIT Compiler</code> 这类 JVM 自己的线程，那是结果不是原因，得回头看分配和编译。</li><li><strong>同一个方法是不是在多个线程里重复出现。</strong> 这次 <code>Pattern.compile</code> 出现在四个 <code>pool-3-thread-*</code> 里，说明是并行任务，不是单点慢。</li></ol>
+<p>三条都指向同一个结论：有个后台任务在并行地做大量的字符串切分和正则编译，而且频率远高于设计预期。</p>
+<h2 id="我们那次一个每分钟全量刷新的缓存"><a class="anchor" href="#我们那次一个每分钟全量刷新的缓存" aria-hidden="true">#</a>我们那次：一个“每分钟全量刷新”的缓存</h2>
+<p>顺着线程栈往回找，代码是这样：</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">@Scheduled(cron = "0 * * * * ?")
+public void refreshTenantConfig() {
+    List&lt;Tenant&gt; tenants = tenantMapper.selectAll();      // 约 3000 条
+    for (Tenant t : tenants) {
+        String[] parts = t.getRule().split("\\|");        // 每次重新编译正则
+        Map&lt;String, String&gt; map = new HashMap&lt;&gt;();
+        for (String p : parts) {
+            map.put(p.split("=")[0], p.split("=")[1]);    // 一行编译两次
+        }
+        cache.put(t.getId(), map);
+    }
+}</code></pre></figure>
+<p>问题不止一处：</p>
+<ul><li><strong>全量刷新</strong>。配置一天改不了几次，但任务每分钟把所有租户重算一遍。3000 个租户 × 每个几十条规则，一分钟内的字符串操作是百万级的。</li><li><strong>正则在循环里编译</strong>。<code>split("\\|")</code> 和 <code>split("=")</code> 每次调用都会走一遍 <code>Pattern.compile</code>，而 compile 本身是有锁和缓存查找成本的。这也是火焰图顶部宽的原因。</li><li><strong>任务没有并发控制</strong>。上一轮没跑完，下一轮已经被调度器触发，两个线程叠着跑，CPU 自然越堆越高。</li><li><strong>没有超时和降级</strong>。数据库慢的时候，这个任务会挂很久，但调度器照常往下派。</li></ul>
+<p>还有一个更隐蔽的点：这个任务在半年前是“每十分钟一次 + 只刷新变更的租户”。某次需求改成了全量，注释没更新，压测也没覆盖到定时任务，所以一直没人发现。<strong>定时任务是最容易在评审里被跳过的代码</strong>——它不在请求链路上，测试用例也常常不覆盖。</p>
+<h2 id="修法不是把正则挪出去就完了"><a class="anchor" href="#修法不是把正则挪出去就完了" aria-hidden="true">#</a>修法：不是把正则挪出去就完了</h2>
+<p>第一版改动很小：把正则提成常量、加 <code>@Scheduled</code> 的 <code>fixedDelay</code> 防止叠加。CPU 从 90% 降到 60%，有效，但不够。</p>
+<p>真正解决问题的是第二版：</p>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">private static final Pattern RULE_SEP = Pattern.compile("\\|");
+private static final Pattern KV_SEP = Pattern.compile("=");
+
+// 1. 只刷新变更的租户：用版本号或更新时间做增量
+@Scheduled(fixedDelay = 60_000)
+public void refreshTenantConfig() {
+    List&lt;Tenant&gt; changed = tenantMapper.selectChangedSince(lastVersion);
+    for (Tenant t : changed) {
+        cache.put(t.getId(), parseRule(t.getRule()));
+    }
+    lastVersion = maxVersion(changed, lastVersion);
+}
+
+// 2. 解析逻辑单独抽出来，便于测试和复用
+private Map&lt;String, String&gt; parseRule(String rule) {
+    Map&lt;String, String&gt; map = new HashMap&lt;&gt;();
+    for (String p : RULE_SEP.split(rule)) {
+        String[] kv = KV_SEP.split(p, 2);
+        if (kv.length == 2) map.put(kv[0], kv[1]);
+    }
+    return map;
+}</code></pre></figure>
+<p>另外两件事是结构性保证，不是优化：</p>
+<ul><li><strong>后台任务用独立线程池</strong>，和业务线程池隔离。这样即使任务再出问题，也不会拖垮接口线程。</li><li><strong>给任务加执行时长监控</strong>。超过阈值就告警，而不是等 CPU 打满。监控项是“任务耗时 p99”，不是“任务是否成功”——成功但跑十分钟，等于失败。</li></ul>
+<p>改完之后，这个任务的 CPU 占用从两个核降到 0.05 个核以内，告警消失。</p>
+<h2 id="后台-cpu-消耗源按遇到频率排"><a class="anchor" href="#后台-cpu-消耗源按遇到频率排" aria-hidden="true">#</a>后台 CPU 消耗源，按遇到频率排</h2>
+<p>后面又处理过几次类似问题，我把常见来源整理成了一张清单，排查时按顺序过一遍，基本能覆盖八成：</p>
+<ol><li><strong>定时任务与 <code>@Scheduled</code></strong>：全量刷新、重复计算、任务叠加，最常见。</li><li><strong>日志</strong>：线上误开 DEBUG，循环里打对象 <code>toString()</code>，或者日志框架的异步队列满了转同步。</li><li><strong>序列化</strong>：大对象反复 JSON 序列化，尤其是把整个响应体塞进日志或缓存 key。</li><li><strong>正则与字符串</strong>：循环内 <code>compile</code>、<code>split</code>、<code>replaceAll</code>，以及超大字符串的 <code>substring</code>。</li><li><strong>GC 线程</strong>：CPU 高但业务线程不高时，先看 GC 日志，可能是分配速率问题而不是计算问题。</li><li><strong>监控与探针</strong>：APM agent、日志采集、健康检查频率过高，这类问题往往在接入新组件后出现。</li><li><strong>连接与握手</strong>：频繁建连、TLS 握手、DNS 解析，通常伴随网络指标异常。</li></ol>
+<h2 id="留下一套检查动作"><a class="anchor" href="#留下一套检查动作" aria-hidden="true">#</a>留下一套检查动作</h2>
+<p>现在再遇到“QPS 没变但 CPU 涨了”，我按这个顺序走：</p>
+<ol><li><code>top -Hp</code> 找出耗 CPU 的线程，先判断是业务线程还是后台线程；</li><li><code>jstack</code> 连打三次，看线程是不是停在同一个栈上（停住不动 = 计算型，来回变 = 等待型）；</li><li>用 async-profiler 采 CPU 火焰图，窗口至少覆盖一个完整的任务周期；</li><li>对照告警时间，确认热点是持续的还是周期性的；</li><li>找到代码后，先问三个问题：频率对不对、有没有叠加、失败会不会重试。</li></ol>
+<p>最后补一句我自己的判断：<strong>CPU 飙高很少是“突然变忙”，更多是“一直很忙，只是这次越过了阈值”。</strong> 所以修完之后，值得再看一眼这个任务过去一个月的耗时曲线——如果它本来就在缓慢上涨，那今天这次只是迟早的事。</p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#先分清是流量忙还是后台忙">先分清：是流量忙，还是后台忙</a></li><li class="toc-l2"><a href="#火焰图宽条不等于问题">火焰图：宽条不等于问题</a></li><li class="toc-l2"><a href="#我们那次一个每分钟全量刷新的缓存">我们那次：一个“每分钟全量刷新”的缓存</a></li><li class="toc-l2"><a href="#修法不是把正则挪出去就完了">修法：不是把正则挪出去就完了</a></li><li class="toc-l2"><a href="#后台-cpu-消耗源按遇到频率排">后台 CPU 消耗源，按遇到频率排</a></li><li class="toc-l2"><a href="#留下一套检查动作">留下一套检查动作</a></li>
+    </ul>
+  </aside>
   </div>
 
   
@@ -89,12 +163,12 @@
 <section class="section section-gray">
   <div class="section-head"><h2>接着读</h2></div>
   <div class="card-grid">
-<a class="card post-card is-draft" href="../posts/record-sealed-immutability.html">
+<a class="card post-card" href="../posts/record-sealed-immutability.html">
   <div class="post-card-meta">
     <time datetime="2026-05-31">2026-05-31</time>
     <span class="sep">·</span><span>运行时与性能</span>
   </div>
-  <h3 class="post-card-title">record、sealed 与不可变设计<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">record、sealed 与不可变设计</h3>
   <p class="post-card-sub">Records, Sealed Types, and Immutability</p>
   <p class="post-card-summary">record 不只是省掉 getter，它把「这个对象不可变」写进了类型里。配合 sealed 使用时，编译器能帮你检查遗漏的分支。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
@@ -109,12 +183,12 @@
   <p class="post-card-summary">启动从 2.1 秒降到 90 毫秒，内存降到四分之一。代价是构建时间翻五倍、反射要手工登记，以及排查工具基本不能用。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/jdk21-features-in-production.html">
+<a class="card post-card" href="../posts/jdk21-features-in-production.html">
   <div class="post-card-meta">
     <time datetime="2025-10-12">2025-10-12</time>
     <span class="sep">·</span><span>运行时与性能</span>
   </div>
-  <h3 class="post-card-title">JDK 21 的几个新特性，我在生产里用了哪些<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">JDK 21 的几个新特性，我在生产里用了哪些</h3>
   <p class="post-card-sub">JDK 21 Features I Actually Use</p>
   <p class="post-card-summary">虚拟线程、record pattern、模式匹配 switch、顺序集合、ScopedValue。有些立刻用上了，有些还在观察，有些暂时不适合。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>

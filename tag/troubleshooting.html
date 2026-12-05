@@ -47,15 +47,15 @@
 </section>
 <div class="archive-body">
   <div class="row-list">
-<a class="row-item is-draft" href="../posts/high-cpu-investigation.html">
+<a class="row-item" href="../posts/high-cpu-investigation.html">
   <time datetime="2026-08-30">2026-08-30</time>
-  <span class="row-title">一次线上 CPU 飙高的排查过程<span class="badge">待写</span></span>
+  <span class="row-title">一次线上 CPU 飙高的排查过程</span>
   <span class="row-summary">CPU 从 30% 涨到 90%，QPS 没变——这类“无缘无故变忙”的问题，通常不是用户量引起的。</span>
   <span class="row-area">运行时与性能</span>
 </a>
-<a class="row-item is-draft" href="../posts/observability-micrometer-otel.html">
+<a class="row-item" href="../posts/observability-micrometer-otel.html">
   <time datetime="2026-02-22">2026-02-22</time>
-  <span class="row-title">可观测性：从 Micrometer 到 OpenTelemetry<span class="badge">待写</span></span>
+  <span class="row-title">可观测性：从 Micrometer 到 OpenTelemetry</span>
   <span class="row-summary">指标、日志、链路三件套各自解决不同问题。真正难的不是接入，而是决定什么值得被记录下来。</span>
   <span class="row-area">工程与思辨</span>
 </a>
@@ -65,15 +65,15 @@
   <span class="row-summary">服务每两天一次 Full GC，每次停顿一秒多。真正有用的线索不是“GC 很频繁”，而是“GC 之后老年代的水位还在涨”。</span>
   <span class="row-area">运行时与性能</span>
 </a>
-<a class="row-item is-draft" href="../posts/how-we-broke-a-monolith.html">
+<a class="row-item" href="../posts/how-we-broke-a-monolith.html">
   <time datetime="2024-12-30">2024-12-30</time>
-  <span class="row-title">微服务拆分：我们是怎么把一个单体拆坏的<span class="badge">待写</span></span>
+  <span class="row-title">微服务拆分：我们是怎么把一个单体拆坏的</span>
   <span class="row-summary">拆分之后发布变快了，但一次下单要跨七个服务、九个网络调用。我们把耦合从代码里搬到了网络上，然后发现网络没有事务。</span>
   <span class="row-area">分布式与架构</span>
 </a>
-<a class="row-item is-draft" href="../posts/deadlock-diagnosis.html">
+<a class="row-item" href="../posts/deadlock-diagnosis.html">
   <time datetime="2024-02-18">2024-02-18</time>
-  <span class="row-title">死锁排查：三种典型形态与定位方法<span class="badge">待写</span></span>
+  <span class="row-title">死锁排查：三种典型形态与定位方法</span>
   <span class="row-summary">应用死锁、数据库死锁、线程池饥饿，三种问题的现象很像，排查入口完全不同。先把它们分开，再谈工具。</span>
   <span class="row-area">并发与多线程</span>
 </a>
@@ -83,21 +83,21 @@
   <span class="row-summary">我们把核心线程数调到和最大线程数一样就上线了，以为万无一失。真正的问题不是线程不够，而是队列把超时藏了起来。</span>
   <span class="row-area">并发与多线程</span>
 </a>
-<a class="row-item is-draft" href="../posts/connection-pool-leak.html">
+<a class="row-item" href="../posts/connection-pool-leak.html">
   <time datetime="2023-11-06">2023-11-06</time>
-  <span class="row-title">连接池参数怎么配：一次连接泄漏的排查<span class="badge">待写</span></span>
+  <span class="row-title">连接池参数怎么配：一次连接泄漏的排查</span>
   <span class="row-summary">连接池的两个数字要分开看：池子大小决定吞吐上限，泄漏检测决定你什么时候知道出事。</span>
   <span class="row-area">数据与中间件</span>
 </a>
-<a class="row-item is-draft" href="../posts/off-heap-memory-oom.html">
+<a class="row-item" href="../posts/off-heap-memory-oom.html">
   <time datetime="2023-04-23">2023-04-23</time>
-  <span class="row-title">堆外内存：为什么 OOM 的时候堆看起来很健康<span class="badge">待写</span></span>
+  <span class="row-title">堆外内存：为什么 OOM 的时候堆看起来很健康</span>
   <span class="row-summary">容器被 OOM Killer 杀掉，堆内存曲线却一路平稳。堆外内存、元空间、线程栈、DirectByteBuffer 都在堆的账本之外。</span>
   <span class="row-area">运行时与性能</span>
 </a>
-<a class="row-item is-draft" href="../posts/classloader-and-delegation.html">
+<a class="row-item" href="../posts/classloader-and-delegation.html">
   <time datetime="2023-03-19">2023-03-19</time>
-  <span class="row-title">类加载与双亲委派：从一次 NoClassDefFoundError 说起<span class="badge">待写</span></span>
+  <span class="row-title">类加载与双亲委派：从一次 NoClassDefFoundError 说起</span>
   <span class="row-summary">同一个类被两个加载器加载，就会变成两个不同的类型。所有“类转换异常”和静态变量不共享的怪事，源头都在这里。</span>
   <span class="row-area">运行时与性能</span>
 </a>

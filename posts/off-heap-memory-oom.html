@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/jvm.html">运行时与性能</a>
       <a class="badge" href="../tag/jvm.html">JVM</a><a class="badge" href="../tag/troubleshooting.html">排查复盘</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">堆外内存：为什么 OOM 的时候堆看起来很健康</h1>
     <p class="post-subtitle">Off-Heap Memory</p>
@@ -56,12 +56,63 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p>那次事故里，堆监控一切正常，但容器每两天被杀一次。最后定位到是 Netty 的直接内存没有上限，加上一个忘记 <code>release</code> 的 path。这篇梳理 JVM 进程内存的完整构成和排查顺序。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li>一个 Java 进程的内存都由哪些部分组成，分别怎么观测？</li><li><code>-XX:MaxDirectMemorySize</code> 不设置时默认是多少，为什么容器里容易出事？</li><li>Native Memory Tracking 怎么用，采样和全量的代价差多少？</li></ul>
+<h2 id="一个-java-进程的内存账本"><a class="anchor" href="#一个-java-进程的内存账本" aria-hidden="true">#</a>一个 Java 进程的内存账本</h2>
+<p><code>-Xmx</code> 只覆盖堆。一个 Java 进程的 RSS 至少包含这些部分：</p>
+<div class="table-wrap"><table><thead><tr><th>区域</th><th>大致内容</th><th>受什么控制</th></tr></thead><tbody><tr><td>Java 堆</td><td>对象</td><td><code>-Xmx</code> / <code>-Xms</code></td></tr><tr><td>Metaspace</td><td>类元数据、常量池</td><td><code>-XX:MaxMetaspaceSize</code></td></tr><tr><td>Code Cache</td><td>JIT 编译后的机器码</td><td><code>-XX:ReservedCodeCacheSize</code></td></tr><tr><td>线程栈</td><td>每个线程 512KB~1MB</td><td><code>-Xss</code> × 线程数</td></tr><tr><td>Direct Memory</td><td>NIO / Netty 的直接缓冲区</td><td><code>-XX:MaxDirectMemorySize</code></td></tr><tr><td>GC 结构</td><td>卡表、标记位图、RSet</td><td>堆大小与收集器</td></tr><tr><td>Native</td><td>JNI、glibc malloc、压缩库</td><td>不受 JVM 直接控制</td></tr></tbody></table></div>
+<p>容器被 OOM Killer 杀，看的是 cgroup 的 <code>memory.current</code>，不是堆使用率。所以“堆很健康”和“进程要被杀了”完全可以同时成立。</p>
+<h2 id="先分清楚是泄漏还是上限没设"><a class="anchor" href="#先分清楚是泄漏还是上限没设" aria-hidden="true">#</a>先分清楚是“泄漏”还是“上限没设”</h2>
+<p>第一步永远是看容器指标和进程 RSS 的关系：</p>
+<figure class="code-block"><figcaption>bash</figcaption><pre><code class="language-bash">cat /sys/fs/cgroup/memory.max
+cat /sys/fs/cgroup/memory.current
+ps -o pid,rss,vsz,cmd -p 12345</code></pre></figure>
+<p>如果 RSS 贴近 limit，而堆只占一半，剩下的一半要挨个排除。我一般按这个顺序：</p>
+<ol><li><strong>线程数</strong>：<code>jcmd 12345 Thread.print | grep -c '^"'</code>。线程栈是常被忽略的大头，500 个线程按 1MB 算就是 500MB。</li><li><strong>Metaspace</strong>：<code>jcmd 12345 VM.metaspace</code>。热部署或动态生成类（CGLIB、Groovy）容易涨。</li><li><strong>Direct Memory</strong>：看 <code>BufferPoolMXBean</code> 的 <code>memoryUsed</code>，或 NMT。</li><li><strong>Native</strong>：NMT 里 <code>Other</code>、<code>malloc</code> 部分，以及第三方库（压缩、加密、JNI）。</li></ol>
+<h2 id="directbytebuffer-的两个坑"><a class="anchor" href="#directbytebuffer-的两个坑" aria-hidden="true">#</a>DirectByteBuffer 的两个坑</h2>
+<p><strong>坑一：默认上限等于堆上限。</strong> 没有显式设置 <code>-XX:MaxDirectMemorySize</code> 时，JDK 默认取 <code>Runtime.maxMemory()</code>，也就是 <code>-Xmx</code>。这意味着一个 8G 堆的服务，最多可以再吃掉 8G 直接内存。在容器里，这几乎必然超限。</p>
+<p><strong>坑二：释放依赖 GC。</strong> <code>DirectByteBuffer</code> 的回收靠 Cleaner，只有对象被回收时才 <code>free</code> 底层内存。堆压力不大时，GC 不频繁，直接内存就一直不释放。看起来像泄漏，其实是“延迟释放”。真正的泄漏则是 <code>ByteBuf</code> 忘记 <code>release</code>，引用计数永远不归零。</p>
+<p>Netty 提供了泄漏检测，值得在预发和压测环境开：</p>
+<figure class="code-block"><figcaption>bash</figcaption><pre><code class="language-bash">-Dio.netty.leakDetection.level=paranoid</code></pre></figure>
+<p><code>simple</code> 采样约 1%，<code>advanced</code> 约 1%，<code>paranoid</code> 全量、开销明显。定位阶段用 paranoid，稳定后关掉。</p>
+<h2 id="native-memory-tracking-怎么用"><a class="anchor" href="#native-memory-tracking-怎么用" aria-hidden="true">#</a>Native Memory Tracking 怎么用</h2>
+<p>启动加参数：</p>
+<figure class="code-block"><figcaption>bash</figcaption><pre><code class="language-bash">-XX:NativeMemoryTracking=summary</code></pre></figure>
+<p>运行时：</p>
+<figure class="code-block"><figcaption>bash</figcaption><pre><code class="language-bash">jcmd 12345 VM.native_memory summary
+jcmd 12345 VM.native_memory baseline   # 打基线
+jcmd 12345 VM.native_memory summary.diff</code></pre></figure>
+<p><code>summary</code> 的开销大约 5% 以内，<code>detail</code> 更高，一般只在短时间排查时开。它的价值在于<strong>分类</strong>：能看出增长发生在 <code>Java Heap</code>、<code>Class</code>、<code>Thread</code>、<code>Code</code> 还是 <code>Internal</code>。如果 <code>Internal</code> 里的 <code>malloc</code> 一直涨，基本就是堆外分配或第三方 native 库。</p>
+<p>注意 NMT 也有盲区：通过 <code>Unsafe.allocateMemory</code> 或 JNI 直接 malloc 的内存，未必能准确归因。这时候要回到 <code>pmap</code>：</p>
+<figure class="code-block"><figcaption>bash</figcaption><pre><code class="language-bash">pmap -x 12345 | sort -k3 -n | tail -20</code></pre></figure>
+<p>看大块匿名映射的地址段，再结合 <code>smaps</code> 判断是 64M 的 thread arena 还是直接内存。</p>
+<h2 id="我们那次的修法"><a class="anchor" href="#我们那次的修法" aria-hidden="true">#</a>我们那次的修法</h2>
+<p>三处一起改，缺一不可：</p>
+<figure class="code-block"><figcaption>bash</figcaption><pre><code class="language-bash"># 1. 给直接内存设一个明确上限，留出堆和元数据的空间
+-XX:MaxDirectMemorySize=1g
+
+# 2. Netty 池化并限制单块大小，避免大 buffer 绕过池
+-Dio.netty.maxDirectMemory=0   # 使用 JVM 的直接内存上限</code></pre></figure>
+<figure class="code-block"><figcaption>java</figcaption><pre><code class="language-java">// 3. 所有 ByteBuf 的释放放进 try-finally，或使用 SimpleChannelInboundHandler 自动释放
+ByteBuf buf = allocator.directBuffer();
+try {
+    // ...
+} finally {
+    buf.release();
+}</code></pre></figure>
+<p>改完之后 RSS 稳定在 limit 的 70% 左右，不再被杀。</p>
+<h2 id="留下的检查动作"><a class="anchor" href="#留下的检查动作" aria-hidden="true">#</a>留下的检查动作</h2>
+<p>现在遇到“堆正常但进程被杀”，我固定做四件事：</p>
+<ol><li>对比 cgroup limit、RSS、堆使用，确认缺口有多大；</li><li>数线程、看 Metaspace、看 Direct Buffer，先排除三个大头；</li><li>开 NMT 打基线，跑一段时间看 diff 的分类增长；</li><li>仍然定位不到时，用 <code>pmap</code>/<code>smaps</code> 看大块映射，再回到代码找对应的分配点。</li></ol>
+<p>最后一句经验：<strong>堆外问题不是“没有 OOM”，而是“OOM 发生在 JVM 之外”。</strong> 容器只认 RSS，不认你的堆曲线。</p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#一个-java-进程的内存账本">一个 Java 进程的内存账本</a></li><li class="toc-l2"><a href="#先分清楚是泄漏还是上限没设">先分清楚是“泄漏”还是“上限没设”</a></li><li class="toc-l2"><a href="#directbytebuffer-的两个坑">DirectByteBuffer 的两个坑</a></li><li class="toc-l2"><a href="#native-memory-tracking-怎么用">Native Memory Tracking 怎么用</a></li><li class="toc-l2"><a href="#我们那次的修法">我们那次的修法</a></li><li class="toc-l2"><a href="#留下的检查动作">留下的检查动作</a></li>
+    </ul>
+  </aside>
   </div>
 
   
@@ -89,22 +140,22 @@
 <section class="section section-gray">
   <div class="section-head"><h2>接着读</h2></div>
   <div class="card-grid">
-<a class="card post-card is-draft" href="../posts/high-cpu-investigation.html">
+<a class="card post-card" href="../posts/high-cpu-investigation.html">
   <div class="post-card-meta">
     <time datetime="2026-08-30">2026-08-30</time>
     <span class="sep">·</span><span>运行时与性能</span>
   </div>
-  <h3 class="post-card-title">一次线上 CPU 飙高的排查过程<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">一次线上 CPU 飙高的排查过程</h3>
   <p class="post-card-sub">Chasing a CPU Spike</p>
   <p class="post-card-summary">CPU 从 30% 涨到 90%，QPS 没变——这类“无缘无故变忙”的问题，通常不是用户量引起的。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/record-sealed-immutability.html">
+<a class="card post-card" href="../posts/record-sealed-immutability.html">
   <div class="post-card-meta">
     <time datetime="2026-05-31">2026-05-31</time>
     <span class="sep">·</span><span>运行时与性能</span>
   </div>
-  <h3 class="post-card-title">record、sealed 与不可变设计<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">record、sealed 与不可变设计</h3>
   <p class="post-card-sub">Records, Sealed Types, and Immutability</p>
   <p class="post-card-summary">record 不只是省掉 getter，它把「这个对象不可变」写进了类型里。配合 sealed 使用时，编译器能帮你检查遗漏的分支。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>

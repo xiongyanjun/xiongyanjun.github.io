@@ -45,7 +45,7 @@
     <div class="post-kicker">
       <a class="badge badge-area" href="../area/architecture.html">分布式与架构</a>
       <a class="badge" href="../tag/microservices.html">微服务</a>
-      <span class="badge badge-draft">待写</span>
+      
     </div>
     <h1 class="post-title">网关限流：Sentinel 之外的选择</h1>
     <p class="post-subtitle">Rate Limiting Beyond Sentinel</p>
@@ -56,12 +56,44 @@
 
   <div class="post-layout">
     <div class="post-body">
-      <p class="draft-note">这篇还在写作中。下面是它要处理的问题。</p>
+      
       <p>我们上过三套限流方案：单机令牌桶、Redis 计数、网关层规则。每一次真正花时间的都不是实现，而是回答“这个接口应该允许多少 QPS”——以及被拒绝的用户该看到什么。这篇讲选型和落地顺序。</p>
-<h2 id="这篇文章要处理的问题"><a class="anchor" href="#这篇文章要处理的问题" aria-hidden="true">#</a>这篇文章要处理的问题</h2>
-<ul><li>单机限流、集群限流、网关限流分别拦截的是什么风险？</li><li>阈值应该从容量推出来，还是从历史流量推出来？</li><li>被限流时返回 429、排队、还是降级返回旧数据，怎么选？</li></ul>
+<h2 id="三层限流各拦什么"><a class="anchor" href="#三层限流各拦什么" aria-hidden="true">#</a>三层限流，各拦什么</h2>
+<div class="table-wrap"><table><thead><tr><th>层次</th><th>拦住的 risk</th><th>精度</th><th>代价</th></tr></thead><tbody><tr><td>单机</td><td>单实例过载</td><td>低（按实例均分）</td><td>无额外依赖</td></tr><tr><td>集群（Redis）</td><td>全局总量</td><td>高</td><td>一次 Redis 往返、热点 key</td></tr><tr><td>网关</td><td>入口洪水、恶意流量</td><td>中</td><td>网关成为瓶颈</td></tr></tbody></table></div>
+<p>它们不是替代关系，而是防线不同：</p>
+<ul><li>网关挡“不该进来的流量”（刷接口、爬虫、突发洪峰）；</li><li>集群限流挡“整体容量上限”；</li><li>单机限流是最后一道保险，防止某个实例被打挂。</li></ul>
+<p>只做网关限流，内网调用不受保护；只做单机限流，流量分布不均时总容量会浪费。</p>
+<h2 id="阈值从哪来"><a class="anchor" href="#阈值从哪来" aria-hidden="true">#</a>阈值从哪来</h2>
+<p>两个来源，缺一不可：</p>
+<p><strong>从容量推</strong>：压测得到单实例的安全 QPS，乘以实例数，再留 30% 余量。这个数是“系统最多能承受多少”。</p>
+<p><strong>从历史流量推</strong>：看过去 30 天的 p99 峰值，乘以增长系数。这个数是“业务实际需要多少”。</p>
+<p>取两者较小值，作为初始阈值。然后按业务重要性分配：核心下单接口给足，非核心查询可以压得很低。</p>
+<p><strong>不要拍一个整数。</strong> “1000 QPS”听起来很整齐，但如果压测只能撑 600，这个阈值就是摆设；如果业务峰值只有 200，限到 1000 等于没限。</p>
+<h2 id="算法怎么选"><a class="anchor" href="#算法怎么选" aria-hidden="true">#</a>算法怎么选</h2>
+<ul><li><strong>固定窗口</strong>：实现最简单，但窗口边界会放过双倍流量；</li><li><strong>滑动窗口</strong>：平滑，内存开销略高，Sentinel 默认用它；</li><li><strong>令牌桶</strong>：允许突发，适合“平时低、偶尔尖峰”的接口；</li><li><strong>漏桶</strong>：强制匀速，适合下游很脆弱、必须削峰的场景。</li></ul>
+<p>我的默认选择：<strong>滑动窗口做总量控制，令牌桶做突发容忍</strong>。两者可以叠加，但不要叠太多层，否则出问题时说不清是哪层拒的。</p>
+<h2 id="被限流时返回什么"><a class="anchor" href="#被限流时返回什么" aria-hidden="true">#</a>被限流时返回什么</h2>
+<p>这是最容易被忽略、但直接影响用户体验的部分。三种选择：</p>
+<p><strong>429 + Retry-After</strong>：语义最正确，告诉客户端“稍后再试”。适合 API 和内部调用。</p>
+<p><strong>排队</strong>：把请求放进队列，按容量消费。适合异步任务，不适合同步接口——用户等不起。</p>
+<p><strong>降级返回</strong>：返回缓存、默认值或旧数据。适合商品详情、推荐流这类“有总比没有好”的接口。</p>
+<p>最差的是返回 500 或直接断开连接：客户端会重试，反而放大流量。<strong>限流的返回必须让客户端“停止或减速”，而不是“再试一次”。</strong></p>
+<h2 id="落地顺序"><a class="anchor" href="#落地顺序" aria-hidden="true">#</a>落地顺序</h2>
+<ol><li><strong>先有监控</strong>：QPS、拒绝数、响应时间、下游错误率。没有这些，限流就是盲调；</li><li><strong>先做单机限流</strong>：成本最低，立刻能防止单实例过载；</li><li><strong>再做集群限流</strong>：只对核心接口，避免 Redis 成为新瓶颈；</li><li><strong>最后做网关规则</strong>：按 IP、用户、接口维度挡异常流量；</li><li><strong>演练</strong>：主动把阈值调低，观察拒绝行为、告警和客户端反应。</li></ol>
+<p>第 5 步最常被跳过。限流规则写上去不等于生效，没演练过的限流，第一次触发时往往是事故。</p>
+<h2 id="几个坑"><a class="anchor" href="#几个坑" aria-hidden="true">#</a>几个坑</h2>
+<ul><li><strong>Redis 限流的原子性</strong>：<code>INCR</code> + <code>EXPIRE</code> 分两步会漏；用 Lua 脚本一次完成；</li><li><strong>热点 key</strong>：单个接口的计数 key 落在同一个 Redis 节点，QPS 高时先打爆 Redis；</li><li><strong>阈值按实例配</strong>：扩容后总阈值自动变大，可能超过下游容量；集群限流要按全局配；</li><li><strong>白名单</strong>：健康检查、内部调用要放行，否则会把监控打挂；</li><li><strong>限流和熔断别混</strong>：限流保护自己，熔断保护调用方，触发条件和返回都不同。</li></ul>
+<h2 id="检查清单"><a class="anchor" href="#检查清单" aria-hidden="true">#</a>检查清单</h2>
+<ol><li>阈值是压测容量和历史流量的较小值吗？</li><li>三层防线是否都有，还是只做了其中一层？</li><li>被限流的请求返回什么，客户端会重试吗？</li><li>集群限流的 Redis 是否扛得住，key 是否分散？</li><li>有没有做过降阈值演练？</li></ol>
+<p>限流的难点从来不是算法，而是<strong>你知道自己的容量上限，并且敢在超过它时说“不”</strong>。工具只是把这个决定执行下去。</p>
     </div>
     
+  <aside class="toc" aria-label="目录">
+    <p class="toc-title">目录</p>
+    <ul>
+      <li class="toc-l2"><a href="#三层限流各拦什么">三层限流，各拦什么</a></li><li class="toc-l2"><a href="#阈值从哪来">阈值从哪来</a></li><li class="toc-l2"><a href="#算法怎么选">算法怎么选</a></li><li class="toc-l2"><a href="#被限流时返回什么">被限流时返回什么</a></li><li class="toc-l2"><a href="#落地顺序">落地顺序</a></li><li class="toc-l2"><a href="#几个坑">几个坑</a></li><li class="toc-l2"><a href="#检查清单">检查清单</a></li>
+    </ul>
+  </aside>
   </div>
 
   
@@ -89,32 +121,32 @@
 <section class="section section-gray">
   <div class="section-head"><h2>接着读</h2></div>
   <div class="card-grid">
-<a class="card post-card is-draft" href="../posts/merging-services-back.html">
+<a class="card post-card" href="../posts/merging-services-back.html">
   <div class="post-card-meta">
     <time datetime="2026-04-26">2026-04-26</time>
     <span class="sep">·</span><span>分布式与架构</span>
   </div>
-  <h3 class="post-card-title">我们把服务重新合并回了单体<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">我们把服务重新合并回了单体</h3>
   <p class="post-card-sub">Merging Services Back</p>
   <p class="post-card-summary">一年半前拆出去的三个服务又合回来了。不是因为微服务不好，而是我们拆的三个边界，恰好都是每天都在变的那部分。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/idempotent-retry-timeout.html">
+<a class="card post-card" href="../posts/idempotent-retry-timeout.html">
   <div class="post-card-meta">
     <time datetime="2025-05-31">2025-05-31</time>
     <span class="sep">·</span><span>分布式与架构</span>
   </div>
-  <h3 class="post-card-title">幂等、重试与超时：分布式调用的三个默认值<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">幂等、重试与超时：分布式调用的三个默认值</h3>
   <p class="post-card-sub">Idempotence, Retry, Timeout</p>
   <p class="post-card-summary">每一个跨服务调用都应该显式回答三个问题：超时多久、失败重试几次、重复执行会怎样。默认值通常都不是你能接受的那个。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>
 </a>
-<a class="card post-card is-draft" href="../posts/how-we-broke-a-monolith.html">
+<a class="card post-card" href="../posts/how-we-broke-a-monolith.html">
   <div class="post-card-meta">
     <time datetime="2024-12-30">2024-12-30</time>
     <span class="sep">·</span><span>分布式与架构</span>
   </div>
-  <h3 class="post-card-title">微服务拆分：我们是怎么把一个单体拆坏的<span class="badge">待写</span></h3>
+  <h3 class="post-card-title">微服务拆分：我们是怎么把一个单体拆坏的</h3>
   <p class="post-card-sub">How We Broke a Monolith</p>
   <p class="post-card-summary">拆分之后发布变快了，但一次下单要跨七个服务、九个网络调用。我们把耦合从代码里搬到了网络上，然后发现网络没有事务。</p>
   <span class="post-card-more">阅读 <span aria-hidden="true">›</span></span>

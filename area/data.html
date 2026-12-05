@@ -48,27 +48,27 @@
 </section>
 <div class="archive-body">
   <div class="row-list">
-<a class="row-item is-draft" href="../posts/sharding-uncovered-queries.html">
+<a class="row-item" href="../posts/sharding-uncovered-queries.html">
   <time datetime="2025-04-27">2025-04-27</time>
-  <span class="row-title">分库分表之后，那些被忽略的查询<span class="badge">待写</span></span>
+  <span class="row-title">分库分表之后，那些被忽略的查询</span>
   <span class="row-summary">分片键选好只是第一步。真正让人头疼的是那些「不带分片键」的查询：分页、统计、导出，还有运营随手提的需求。</span>
   <span class="row-area">数据与中间件</span>
 </a>
-<a class="row-item is-draft" href="../posts/mq-idempotence.html">
+<a class="row-item" href="../posts/mq-idempotence.html">
   <time datetime="2024-10-13">2024-10-13</time>
-  <span class="row-title">消息队列的幂等设计<span class="badge">待写</span></span>
+  <span class="row-title">消息队列的幂等设计</span>
   <span class="row-summary">消息队列不做重复投递的承诺，它做的是“至少一次”。所以幂等不是优化项，是使用前提。</span>
   <span class="row-area">数据与中间件</span>
 </a>
-<a class="row-item is-draft" href="../posts/cache-consistency-order.html">
+<a class="row-item" href="../posts/cache-consistency-order.html">
   <time datetime="2024-08-25">2024-08-25</time>
-  <span class="row-title">缓存一致性：先删缓存还是先更新数据库<span class="badge">待写</span></span>
+  <span class="row-title">缓存一致性：先删缓存还是先更新数据库</span>
   <span class="row-summary">这个经典问题的正确答案不在两个选项里，而在于你愿意接受多长的不一致窗口，以及能不能给它设一个上限。</span>
   <span class="row-area">数据与中间件</span>
 </a>
-<a class="row-item is-draft" href="../posts/mvcc-repeatable-read.html">
+<a class="row-item" href="../posts/mvcc-repeatable-read.html">
   <time datetime="2024-07-21">2024-07-21</time>
-  <span class="row-title">事务隔离级别与 MVCC：可重复读到底读到了什么<span class="badge">待写</span></span>
+  <span class="row-title">事务隔离级别与 MVCC：可重复读到底读到了什么</span>
   <span class="row-summary">快照是什么时候建立的、当前读和快照读的区别，决定了你在同一个事务里会不会看到“两副面孔”的数据。</span>
   <span class="row-area">数据与中间件</span>
 </a>
@@ -78,15 +78,15 @@
   <span class="row-summary">索引失效的说法不准确，更准确的描述是“优化器认为走索引不划算”。这十个写法都来自真实代码，每个都附了执行计划的变化和改法。</span>
   <span class="row-area">数据与中间件</span>
 </a>
-<a class="row-item is-draft" href="../posts/connection-pool-leak.html">
+<a class="row-item" href="../posts/connection-pool-leak.html">
   <time datetime="2023-11-06">2023-11-06</time>
-  <span class="row-title">连接池参数怎么配：一次连接泄漏的排查<span class="badge">待写</span></span>
+  <span class="row-title">连接池参数怎么配：一次连接泄漏的排查</span>
   <span class="row-summary">连接池的两个数字要分开看：池子大小决定吞吐上限，泄漏检测决定你什么时候知道出事。</span>
   <span class="row-area">数据与中间件</span>
 </a>
-<a class="row-item is-draft" href="../posts/mybatis-one-to-many-duplicated-rows.html">
+<a class="row-item" href="../posts/mybatis-one-to-many-duplicated-rows.html">
   <time datetime="2023-09-24">2023-09-24</time>
-  <span class="row-title">MyBatis 一对多映射为什么返回重复行<span class="badge">待写</span></span>
+  <span class="row-title">MyBatis 一对多映射为什么返回重复行</span>
   <span class="row-summary">join 之后一对多会变成笛卡尔积，MyBatis 靠 `&lt;id&gt;` 标签做去重。漏写 id 映射时，你会得到一堆“看起来一样但对象不同”的记录。</span>
   <span class="row-area">数据与中间件</span>
 </a></div>
