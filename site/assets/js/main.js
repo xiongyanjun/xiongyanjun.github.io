@@ -78,4 +78,36 @@
       observer.observe(heading);
     });
   }
+
+  /* 滚动渐显：渐进增强，JS 不可用或用户偏好减少动态时不介入 */
+  var reduceMotion =
+    window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var revealTargets = document.querySelectorAll(
+    '.card, .area-section, .year-block, .post-cover, .about-art, .section-head'
+  );
+  if (!reduceMotion && 'IntersectionObserver' in window && revealTargets.length) {
+    var revealObserver = new IntersectionObserver(
+      function (entries) {
+        entries.forEach(function (entry) {
+          if (!entry.isIntersecting) return;
+          var el = entry.target;
+          el.classList.add('is-visible');
+          el.addEventListener('animationend', function done(e) {
+            if (e.target !== el) return;
+            el.classList.remove('reveal', 'is-visible');
+            el.style.animationDelay = '';
+            el.removeEventListener('animationend', done);
+          });
+          revealObserver.unobserve(el);
+        });
+      },
+      { rootMargin: '0px 0px -6% 0px', threshold: 0.06 }
+    );
+
+    Array.prototype.forEach.call(revealTargets, function (el, i) {
+      el.classList.add('reveal');
+      el.style.animationDelay = (i % 4) * 70 + 'ms';
+      revealObserver.observe(el);
+    });
+  }
 })();

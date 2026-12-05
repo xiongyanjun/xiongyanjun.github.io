@@ -18,9 +18,11 @@
   --blue: #0071e3;
   --blue-hover: #0077ed;
   --blue-soft: rgba(0, 113, 227, 0.08);
-  --dark-bg: #000000;
-  --dark-ink: #f5f5f7;
-  --dark-ink-2: #a1a1a6;
+  /* 联系区块：跟随主题切换 */
+  --contact-bg: #f5f5f7;
+  --contact-ink: #1d1d1f;
+  --contact-ink-2: #6e6e73;
+  --contact-dot: rgba(0, 0, 0, 0.08);
 
   --wrap: 1024px;
   --radius: 18px;
@@ -38,6 +40,10 @@ html[data-theme="dark"] {
   --blue: #2997ff;
   --blue-hover: #4aa8ff;
   --blue-soft: rgba(41, 151, 255, 0.14);
+  --contact-bg: #000000;
+  --contact-ink: #f5f5f7;
+  --contact-ink-2: #a1a1a6;
+  --contact-dot: rgba(255, 255, 255, 0.08);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -52,6 +58,10 @@ html[data-theme="dark"] {
     --blue: #2997ff;
     --blue-hover: #4aa8ff;
     --blue-soft: rgba(41, 151, 255, 0.14);
+    --contact-bg: #000000;
+    --contact-ink: #f5f5f7;
+    --contact-ink-2: #a1a1a6;
+    --contact-dot: rgba(255, 255, 255, 0.08);
   }
 }
 
@@ -156,9 +166,26 @@ main {
 }
 
 .nav-links a {
+  position: relative;
   color: var(--ink);
   opacity: 0.82;
   transition: color 0.2s ease, opacity 0.2s ease;
+}
+
+.nav-links a::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 100%;
+  bottom: -4px;
+  height: 1px;
+  background: currentColor;
+  transition: right 0.25s ease;
+}
+
+.nav-links a:hover::after,
+.nav-links a[aria-current="page"]::after {
+  right: 0;
 }
 
 .nav-links a:hover {
@@ -190,17 +217,42 @@ main {
   opacity: 1;
 }
 
-.theme-toggle-icon {
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  border: 1.5px solid var(--ink);
-  background: linear-gradient(105deg, var(--ink) 0 50%, transparent 50% 100%);
+.theme-icon {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.4s cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
-html[data-theme="dark"] .theme-toggle-icon,
-html[data-theme="dark"] .theme-toggle-icon {
-  background: var(--ink);
+.theme-toggle:hover .theme-icon {
+  transform: rotate(24deg);
+}
+
+.theme-icon-moon {
+  display: none;
+}
+
+html[data-theme="dark"] .theme-icon-sun {
+  display: none;
+}
+
+html[data-theme="dark"] .theme-icon-moon {
+  display: block;
+}
+
+/* 未手动切换、跟随系统深色时，同样显示月亮 */
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) .theme-icon-sun {
+    display: none;
+  }
+
+  html:not([data-theme="light"]) .theme-icon-moon {
+    display: block;
+  }
 }
 
 .reading-progress {
@@ -213,6 +265,8 @@ html[data-theme="dark"] .theme-toggle-icon {
 /* ------------------------------------------------------------------- 首页 */
 
 .hero {
+  position: relative;
+  overflow: hidden;
   padding: 68px 22px 48px;
   text-align: center;
   /* 用 flex 列 + 居中对齐，确保每个子块本身也是居中的，
@@ -220,12 +274,70 @@ html[data-theme="dark"] .theme-toggle-icon {
   display: flex;
   flex-direction: column;
   align-items: center;
+  background: radial-gradient(58% 62% at 50% 0%, var(--blue-soft), transparent 72%);
+}
+
+/* 首屏底部的点阵，越往边缘越淡 */
+.hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(circle, var(--hairline) 1px, transparent 1.5px);
+  background-size: 26px 26px;
+  -webkit-mask-image: radial-gradient(ellipse 62% 80% at 50% 24%, #000 24%, transparent 74%);
+  mask-image: radial-gradient(ellipse 62% 80% at 50% 24%, #000 24%, transparent 74%);
+  animation: dot-drift 28s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes dot-drift {
+  to {
+    background-position: 26px 26px;
+  }
 }
 
 .hero > * {
+  position: relative;
+  z-index: 1;
   max-width: 780px;
   margin-left: auto;
   margin-right: auto;
+}
+
+/* 首屏右上角的抽象线稿：推理路径与节点 */
+.hero-art {
+  position: absolute;
+  z-index: 0;
+  top: 8px;
+  right: max(-60px, calc(50% - 660px));
+  width: 520px;
+  max-width: none;
+  height: auto;
+  color: var(--blue);
+  opacity: 0.2;
+  pointer-events: none;
+  transform-origin: 62% 42%;
+  animation: hero-float 16s ease-in-out infinite;
+}
+
+@keyframes hero-float {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-12px) rotate(1.4deg);
+  }
+}
+
+html[data-theme="dark"] .hero-art {
+  opacity: 0.32;
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) .hero-art {
+    opacity: 0.32;
+  }
 }
 
 .hero-eyebrow {
@@ -303,6 +415,23 @@ html[data-theme="dark"] .theme-toggle-icon {
   text-decoration: underline;
 }
 
+.btn-icon {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.btn-primary.btn-lg {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+
 /* --------------------------------------------------------------- 区块通用 */
 
 .section {
@@ -316,7 +445,7 @@ html[data-theme="dark"] .theme-toggle-icon {
 }
 
 .section-gray {
-  background: var(--bg-2);
+  background: linear-gradient(180deg, var(--bg) 0%, var(--bg-2) 9%, var(--bg-2) 91%, var(--bg) 100%);
 }
 
 /* 页头之后的第一个区块不需要重复的顶部留白 */
@@ -325,9 +454,44 @@ html[data-theme="dark"] .theme-toggle-icon {
 }
 
 .section-dark {
-  background: var(--dark-bg);
-  color: var(--dark-ink);
+  background: var(--contact-bg);
+  color: var(--contact-ink);
   text-align: center;
+}
+
+/* 联系区：顶部一抹蓝光 + 点阵（底色与文字跟随主题） */
+.section-dark.contact {
+  position: relative;
+  overflow: hidden;
+}
+
+.contact::before {
+  content: "";
+  position: absolute;
+  inset: -10% -10% auto;
+  height: 160%;
+  background:
+    radial-gradient(42% 46% at 50% 6%, color-mix(in srgb, var(--blue) 26%, transparent), transparent 72%),
+    radial-gradient(circle, var(--contact-dot) 1px, transparent 1.5px);
+  background-size: auto, 24px 24px;
+  -webkit-mask-image: radial-gradient(ellipse 62% 74% at 50% 28%, #000 18%, transparent 72%);
+  mask-image: radial-gradient(ellipse 62% 74% at 50% 28%, #000 18%, transparent 72%);
+  animation: glow-pulse 9s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes glow-pulse {
+  0%,
+  100% {
+    opacity: 0.7;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.contact > * {
+  position: relative;
 }
 
 .section-head {
@@ -357,7 +521,7 @@ html[data-theme="dark"] .theme-toggle-icon {
 
 .section-dark .section-link,
 .section-dark a:not(.btn) {
-  color: #2997ff;
+  color: var(--blue);
 }
 
 /* 深色区块里的主按钮必须保持白字：否则会被上面的链接配色规则覆盖，
@@ -375,11 +539,12 @@ html[data-theme="dark"] .theme-toggle-icon {
   background: var(--card);
   border-radius: var(--radius);
   padding: 28px;
-  transition: transform 0.25s ease;
+  transition: transform 0.3s cubic-bezier(0.2, 0.7, 0.2, 1), box-shadow 0.3s ease;
 }
 
 .card:hover {
-  transform: translateY(-3px);
+  transform: translateY(-4px);
+  box-shadow: 0 22px 48px -28px rgba(0, 0, 0, 0.32);
 }
 
 .card-grid {
@@ -527,6 +692,21 @@ html[data-theme="dark"] .theme-toggle-icon {
   min-height: 158px;
 }
 
+.area-card-icon {
+  width: 30px;
+  height: 30px;
+  fill: none;
+  stroke: var(--area-accent, var(--blue));
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.35s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.area-card:hover .area-card-icon {
+  transform: scale(1.1) rotate(-4deg);
+}
+
 .area-card-en {
   font-size: 11px;
   letter-spacing: 0.16em;
@@ -558,8 +738,19 @@ html[data-theme="dark"] .theme-toggle-icon {
 
 .area-section-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 16px;
+}
+
+.area-head-icon {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  fill: none;
+  stroke: var(--area-accent, var(--blue));
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .area-section-head h2 {
@@ -667,6 +858,43 @@ html[data-theme="dark"] .theme-toggle-icon {
   margin-top: 26px;
 }
 
+.lost-mark {
+  display: block;
+  width: 120px;
+  height: 96px;
+  margin: 0 auto 28px;
+  fill: none;
+  stroke: var(--ink-3);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lost-mark .lost-dot {
+  fill: var(--blue);
+  stroke: none;
+}
+
+.page-head-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  margin-bottom: 20px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--area-accent, var(--blue)) 12%, transparent);
+}
+
+.page-head-icon {
+  width: 28px;
+  height: 28px;
+  fill: none;
+  stroke: var(--area-accent, var(--blue));
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .page-head-en {
   font-size: 12px;
   letter-spacing: 0.16em;
@@ -739,17 +967,17 @@ html[data-theme="dark"] .theme-toggle-icon {
   margin: 18px auto 30px;
   font-size: 18px;
   line-height: 1.5;
-  color: var(--dark-ink-2);
+  color: var(--contact-ink-2);
 }
 
 .contact-meta {
   margin: 22px 0 0;
   font-size: 13px;
-  color: var(--dark-ink-2);
+  color: var(--contact-ink-2);
 }
 
 .contact-meta a {
-  color: #2997ff;
+  color: var(--blue);
 }
 
 /* ------------------------------------------------------------------ 文章 */
@@ -800,6 +1028,81 @@ html[data-theme="dark"] .theme-toggle-icon {
   margin: 22px 0 0;
   font-size: 13px;
   color: var(--ink-3);
+}
+
+/* 文章头图：方向专属的抽象装饰，不放真实图片 */
+.post-cover {
+  position: relative;
+  height: 176px;
+  margin-top: 34px;
+  border-radius: var(--radius);
+  overflow: hidden;
+  background:
+    radial-gradient(90% 140% at 86% 16%, color-mix(in srgb, var(--area-accent, var(--blue)) 10%, transparent), transparent 62%),
+    linear-gradient(135deg, var(--bg-2), color-mix(in srgb, var(--bg-2) 74%, color-mix(in srgb, var(--area-accent, var(--blue)) 14%, transparent)));
+}
+
+.post-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(circle, var(--hairline) 1px, transparent 1.5px);
+  background-size: 22px 22px;
+  -webkit-mask-image: radial-gradient(ellipse 70% 90% at 24% 50%, #000 10%, transparent 78%);
+  mask-image: radial-gradient(ellipse 70% 90% at 24% 50%, #000 10%, transparent 78%);
+  pointer-events: none;
+}
+
+.post-cover-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--area-accent, var(--blue));
+  opacity: 0.2;
+}
+
+/* 线稿入场：沿路径描一遍；减少动态时直接显示完整线稿 */
+@media (prefers-reduced-motion: no-preference) {
+  .post-cover-art path,
+  .post-cover-art circle,
+  .post-cover-art ellipse {
+    stroke-dasharray: 1400;
+    stroke-dashoffset: 1400;
+    animation: cover-draw 2.2s cubic-bezier(0.3, 0.6, 0.3, 1) forwards;
+  }
+
+  @keyframes cover-draw {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+}
+
+.post-cover-mark {
+  position: absolute;
+  top: 50%;
+  right: 46px;
+  width: 86px;
+  height: 86px;
+  transform: translateY(-50%);
+  fill: none;
+  stroke: var(--area-accent, var(--blue));
+  stroke-width: 1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.45;
+  animation: mark-float 7s ease-in-out infinite;
+}
+
+@keyframes mark-float {
+  0%,
+  100% {
+    transform: translateY(-50%);
+  }
+  50% {
+    transform: translateY(calc(-50% - 6px));
+  }
 }
 
 .post-layout {
@@ -926,10 +1229,25 @@ html[data-theme="dark"] .theme-toggle-icon {
 }
 
 .post-body blockquote {
+  position: relative;
   margin: 0 0 1.7em;
   padding: 2px 0 2px 22px;
   border-left: 2px solid var(--ink-3);
   color: var(--ink-2);
+}
+
+/* 引文左上角的装饰引号 */
+.post-body blockquote::before {
+  content: "\201C";
+  position: absolute;
+  left: 6px;
+  top: -16px;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 52px;
+  line-height: 1;
+  color: var(--blue);
+  opacity: 0.18;
+  pointer-events: none;
 }
 
 .post-body blockquote p:last-child {
@@ -1109,6 +1427,37 @@ html[data-theme="dark"] .theme-toggle-icon {
   line-height: 1.7;
 }
 
+/* 关于页的韦恩图：工程 / 哲学 / 判断 */
+.about-art {
+  display: flex;
+  justify-content: center;
+  margin: 0 0 44px;
+}
+
+.about-art svg {
+  width: min(100%, 620px);
+  height: auto;
+}
+
+.about-art circle {
+  fill: none;
+  stroke: var(--blue);
+  stroke-width: 1.3;
+  opacity: 0.42;
+}
+
+.about-art .about-core {
+  fill: var(--blue-soft);
+  stroke: var(--blue);
+  opacity: 0.9;
+}
+
+.about-art text {
+  fill: var(--ink-2);
+  font-size: 16px;
+  letter-spacing: 0.14em;
+}
+
 .prose p {
   margin: 0 0 1.4em;
 }
@@ -1156,12 +1505,28 @@ html[data-theme="dark"] .theme-toggle-icon {
 /* ---------------------------------------------------------------- 搜索 */
 
 .search-box {
+  position: relative;
   margin-bottom: 18px;
+}
+
+.search-icon {
+  position: absolute;
+  left: 22px;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  transform: translateY(-50%);
+  fill: none;
+  stroke: var(--ink-3);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
 }
 
 .search-box input {
   width: 100%;
-  padding: 16px 22px;
+  padding: 16px 22px 16px 52px;
   font-family: inherit;
   font-size: 18px;
   color: var(--ink);
@@ -1249,7 +1614,42 @@ html[data-theme="dark"] .theme-toggle-icon {
   color: var(--ink-3);
 }
 
+/* ------------------------------------------------------------ 滚动渐显 */
+
+/* 由 main.js 在支持 IntersectionObserver 时添加 .reveal；
+   动画结束后类会被移除，不影响卡片自身的 hover 变换 */
+.reveal {
+  opacity: 0;
+}
+
+.reveal.is-visible {
+  animation: reveal-in 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+@keyframes reveal-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 /* ------------------------------------------------------------ 响应式 */
+
+@media (max-width: 900px) {
+  .hero-art {
+    display: none;
+  }
+
+  .post-cover-mark {
+    right: 26px;
+    width: 64px;
+    height: 64px;
+  }
+}
 
 @media (max-width: 1000px) {
   .area-grid,
@@ -1339,6 +1739,17 @@ html[data-theme="dark"] .theme-toggle-icon {
 
   .post {
     padding: 48px 22px 0;
+  }
+
+  .post-cover {
+    height: 128px;
+    margin-top: 24px;
+  }
+
+  .post-cover-mark {
+    right: 18px;
+    width: 52px;
+    height: 52px;
   }
 
   .post-body {

@@ -104,7 +104,13 @@ const header = (rel, active) => `
         .join('\n      ')}
     </div>
     <button class="theme-toggle" type="button" aria-label="切换深浅色外观" title="切换外观">
-      <span class="theme-toggle-icon"></span>
+      <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="4.2"></circle>
+        <path d="M12 2.5v3M12 18.5v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2.5 12h3M18.5 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path>
+      </svg>
+      <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M20 14.2a8.2 8.2 0 1 1-9.2-11 7 7 0 0 0 9.2 11Z"></path>
+      </svg>
     </button>
   </nav>
   <div class="reading-progress" aria-hidden="true"></div>
@@ -148,6 +154,7 @@ const layout = ({ title, description, content, rel = '', active = '', bodyClass 
 <meta property="og:description" content="${escapeHtml(description || SITE.description)}">
 <meta property="og:type" content="website">
 <link rel="alternate" type="application/rss+xml" title="${escapeHtml(SITE.name)}" href="${rel}feed.xml">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='84'>🐻‍❄️</text></svg>">
 <link rel="stylesheet" href="${rel}assets/css/main.css">
 <script>
   try {
@@ -193,8 +200,84 @@ const rowCard = (p, rel = '') => `
   <span class="row-area">${p.area ? escapeHtml(areaBySlug(p.area).name) : ''}</span>
 </a>`;
 
+const AREA_ICONS = {
+  jvm: '<circle cx="12" cy="4.6" r="1.6"></circle><rect x="7" y="8.2" width="10" height="10" rx="2"></rect><path d="M9.3 8.2V5.6M14.7 8.2V5.6M9.3 18.4v2.4M14.7 18.4v2.4M17 11h2.6M17 15h2.6M4.4 11H7M4.4 15H7"></path>',
+  concurrency: '<circle cx="9" cy="9" r="5.2"></circle><circle cx="15.5" cy="15.5" r="5.2"></circle>',
+  spring: '<path d="M4 7.5 12 4l8 3.5-8 3.5-8-3.5Z"></path><path d="M4 12l8 3.5 8-3.5M4 16.5l8 3.5 8-3.5"></path>',
+  data: '<ellipse cx="12" cy="6" rx="7.5" ry="3"></ellipse><path d="M4.5 6v12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V6"></path><path d="M4.5 12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3"></path>',
+  architecture: '<circle cx="5.5" cy="6" r="2.3"></circle><circle cx="18.5" cy="6" r="2.3"></circle><circle cx="12" cy="18.5" r="2.3"></circle><path d="M7.4 7.3 10.3 17M16.6 7.3 13.7 17M7.8 6h8.4"></path>',
+  craft: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-2.4Z"></path>',
+};
+
+const areaIcon = (slug, cls = 'area-card-icon', accent = '') =>
+  `<svg class="${cls}"${accent ? ` style="--area-accent:${accent}"` : ''} viewBox="0 0 24 24" aria-hidden="true">${AREA_ICONS[slug] || ''}</svg>`;
+
+/* 文章头图：按 slug 哈希选一种线稿并做小幅位移/镜像/旋转，
+   同一篇文章始终得到同一张图，不同文章之间不会完全重复 */
+const hashOf = (s) => {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+};
+
+const COVER_VARIANTS = [
+  `<g fill="none" stroke="currentColor" stroke-width="1.2">
+     <circle cx="700" cy="118" r="150"></circle>
+     <circle cx="700" cy="118" r="98"></circle>
+     <path d="M-20 204c168-42 252-146 438-126s282 92 500 42"></path>
+   </g>
+   <g fill="currentColor"><circle cx="118" cy="198" r="3"></circle><circle cx="418" cy="78" r="3.4"></circle><circle cx="700" cy="118" r="4"></circle></g>`,
+  `<g fill="none" stroke="currentColor" stroke-width="1.2">
+     <path d="M-20 84c120-52 210 52 330 0s210-52 330 0 210 52 300 0"></path>
+     <path d="M-20 124c120-52 210 52 330 0s210-52 330 0 210 52 300 0"></path>
+     <path d="M-20 164c120-52 210 52 330 0s210-52 330 0 210 52 300 0"></path>
+   </g>
+   <g fill="currentColor"><circle cx="180" cy="70" r="3"></circle><circle cx="520" cy="118" r="3.6"></circle><circle cx="760" cy="166" r="3"></circle></g>`,
+  `<g fill="none" stroke="currentColor" stroke-width="1.2">
+     <ellipse cx="560" cy="120" rx="250" ry="86" transform="rotate(-14 560 120)"></ellipse>
+     <ellipse cx="560" cy="120" rx="190" ry="120" transform="rotate(18 560 120)"></ellipse>
+     <ellipse cx="560" cy="120" rx="120" ry="120"></ellipse>
+   </g>
+   <g fill="currentColor"><circle cx="330" cy="66" r="3.4"></circle><circle cx="760" cy="150" r="3"></circle><circle cx="560" cy="120" r="4.2"></circle></g>`,
+  `<g fill="none" stroke="currentColor" stroke-width="1.2">
+     <path d="M-40 240 320-40M80 280 440 0M200 320 560 40M320 360 680 80"></path>
+   </g>
+   <g fill="currentColor"><circle cx="180" cy="120" r="3"></circle><circle cx="420" cy="90" r="3.6"></circle><circle cx="650" cy="60" r="3"></circle></g>`,
+  `<g fill="none" stroke="currentColor" stroke-width="1.2">
+     <circle cx="240" cy="120" r="150"></circle>
+     <circle cx="240" cy="120" r="104"></circle>
+     <circle cx="240" cy="120" r="58"></circle>
+   </g>
+   <g fill="currentColor"><circle cx="240" cy="120" r="4"></circle><circle cx="620" cy="90" r="3"></circle><circle cx="740" cy="170" r="3.4"></circle></g>`,
+  `<g fill="none" stroke="currentColor" stroke-width="1.2">
+     <path d="M120 60 300 120 220 200M300 120 520 70 700 130 600 200M700 130 820 90"></path>
+   </g>
+   <g fill="currentColor">
+     <circle cx="120" cy="60" r="3"></circle><circle cx="300" cy="120" r="3.4"></circle>
+     <circle cx="220" cy="200" r="3"></circle><circle cx="520" cy="70" r="3"></circle>
+     <circle cx="700" cy="130" r="3.6"></circle><circle cx="600" cy="200" r="3"></circle>
+     <circle cx="820" cy="90" r="3"></circle>
+   </g>`,
+];
+
+function coverArt(post) {
+  const h = hashOf(post.slug);
+  const variant = COVER_VARIANTS[h % COVER_VARIANTS.length];
+  const dx = (h % 60) - 30;
+  const dy = ((h >>> 6) % 30) - 15;
+  const rot = ((h >>> 12) % 7) - 3;
+  const mirror = h % 2 ? 'translate(900 0) scale(-1 1) ' : '';
+  return `<svg class="post-cover-art" viewBox="0 0 900 240" preserveAspectRatio="xMidYMid slice">
+    <g transform="${mirror}translate(${dx} ${dy}) rotate(${rot} 450 120)">${variant}</g>
+  </svg>`;
+}
+
 const areaCard = (a, rel = '') => `
 <a class="card area-card" href="${rel}area/${a.slug}.html">
+  ${areaIcon(a.slug, 'area-card-icon', a.accent)}
   <span class="area-card-en">${escapeHtml(a.english)}</span>
   <span class="area-card-name">${escapeHtml(a.name)}</span>
   <span class="area-card-desc">${escapeHtml(a.desc)}</span>
@@ -211,6 +294,24 @@ function buildIndex() {
 
   const content = `
 <section class="hero">
+  <svg class="hero-art" viewBox="0 0 560 420" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+      <circle cx="352" cy="176" r="128" opacity=".55"></circle>
+      <circle cx="352" cy="176" r="82" opacity=".35"></circle>
+      <circle cx="352" cy="176" r="38" opacity=".22"></circle>
+      <path d="M96 316c78-44 96-124 162-148s132 26 186-14" opacity=".5"></path>
+      <path d="M108 116c64 12 96 66 160 56s120-76 184-44" opacity=".32"></path>
+      <path d="M180 392c34-58 76-88 132-96" opacity=".22"></path>
+    </g>
+    <g fill="currentColor">
+      <circle cx="96" cy="316" r="3.6"></circle>
+      <circle cx="258" cy="168" r="3"></circle>
+      <circle cx="444" cy="154" r="4.2"></circle>
+      <circle cx="108" cy="116" r="2.8"></circle>
+      <circle cx="452" cy="128" r="2.8"></circle>
+      <circle cx="180" cy="392" r="2.6"></circle>
+    </g>
+  </svg>
   <p class="hero-eyebrow">哲学与计算机工程</p>
   <h1 class="hero-title">${escapeHtml(SITE.tagline)}</h1>
   <p class="hero-sub">技术回答「能不能做到」，哲学回答「值不值得做」</p>
@@ -240,7 +341,10 @@ function buildIndex() {
 <section class="section section-dark contact">
   <h2 class="contact-title">想聊点什么？</h2>
   <p class="contact-sub">技术问题、源码疑问、工作机会，或者只是想聊聊工程与判断，都欢迎来信。</p>
-  <a class="btn btn-primary btn-lg" href="${MAIL}">${SITE.email}</a>
+  <a class="btn btn-primary btn-lg" href="${MAIL}">
+    <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h16v11H4v-11Z"></path><path d="m4.5 7 7.5 6 7.5-6"></path></svg>
+    <span>${SITE.email}</span>
+  </a>
   <p class="contact-meta">一般两三天内回复 · 也可以直接<a href="archive.html">翻翻文章</a></p>
 </section>
 `;
@@ -297,6 +401,7 @@ ${AREAS.map(
   (a) => `
 <section class="section area-section">
   <div class="area-section-head">
+    ${areaIcon(a.slug, 'area-head-icon', a.accent)}
     <h2>${escapeHtml(a.name)}</h2>
     <span class="area-section-en">${escapeHtml(a.english)}</span>
   </div>
@@ -321,6 +426,7 @@ function buildAreaPage(area) {
   const content = `
 <section class="page-head">
   <p class="crumb"><a href="../areas.html">方向</a></p>
+  <div class="page-head-mark" style="--area-accent:${area.accent}">${areaIcon(area.slug, 'page-head-icon')}</div>
   <h1>${escapeHtml(area.name)}</h1>
   <p class="page-head-en">${escapeHtml(area.english)}</p>
   <p>${escapeHtml(area.desc)}</p>
@@ -350,7 +456,7 @@ ${AREAS.map((a) => {
   if (!tags.length) return '';
   return `
 <section class="section">
-  <div class="area-section-head"><h2>${escapeHtml(a.name)}</h2></div>
+  <div class="area-section-head">${areaIcon(a.slug, 'area-head-icon', a.accent)}<h2>${escapeHtml(a.name)}</h2></div>
   <div class="chip-row">
     ${tags
       .map(
@@ -443,6 +549,16 @@ function buildPost(post) {
     </p>
   </header>
 
+  ${
+    area
+      ? `
+  <div class="post-cover" style="--area-accent:${area.accent}" aria-hidden="true">
+    ${coverArt(post)}
+    <svg class="post-cover-mark" viewBox="0 0 24 24">${AREA_ICONS[area.slug] || ''}</svg>
+  </div>`
+      : ''
+  }
+
   <div class="post-layout">
     <div class="post-body">
       ${draftNote}
@@ -517,6 +633,17 @@ function buildAbout() {
 
 <section class="section">
   <div class="section-inner">
+    <figure class="about-art" aria-hidden="true">
+      <svg viewBox="0 0 720 300">
+        <circle cx="288" cy="128" r="104"></circle>
+        <circle cx="432" cy="128" r="104"></circle>
+        <circle cx="360" cy="216" r="104"></circle>
+        <circle class="about-core" cx="360" cy="158" r="26"></circle>
+        <text x="196" y="132" text-anchor="middle">工程</text>
+        <text x="524" y="132" text-anchor="middle">哲学</text>
+        <text x="360" y="292" text-anchor="middle">判断</text>
+      </svg>
+    </figure>
     <div class="prose">
       <p>这个站点放的是我在计算机工程与哲学这两件事之间的笔记。绝大多数内容来自两类时刻：线上出了问题、排查到深夜才发现是一个早就该想清楚的地方；或者读源码读到某处，突然明白一个以前只是“背下来”的结论到底为什么成立。</p>
       <p>我尽量只写自己真正处理过的部分。所以这里的文章不太像教程，更像排查记录和思考过程的整理：先说清问题是怎么出现的，再说当时有哪些选择，最后才说为什么选了这一个。</p>
@@ -577,6 +704,10 @@ function buildSearch() {
 </section>
 <section class="section">
   <div class="search-box">
+    <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="10.5" cy="10.5" r="6.2"></circle>
+      <path d="m15.2 15.2 4.6 4.6"></path>
+    </svg>
     <input id="search-input" type="search" placeholder="试试搜「线程池」「G1」「循环依赖」「索引失效」…" autocomplete="off" aria-label="搜索文章">
   </div>
   <p class="search-status" id="search-status" aria-live="polite"></p>
@@ -636,6 +767,12 @@ ${urls
 function build404() {
   const content = `
 <section class="page-head page-head-center">
+  <svg class="lost-mark" viewBox="0 0 120 96" aria-hidden="true">
+    <circle cx="60" cy="46" r="30"></circle>
+    <path d="M60 16v-8M60 84v-8M30 46h-8M98 46h-8M38.8 24.8l-5.6-5.6M86.8 72.8l-5.6-5.6M81.2 24.8l5.6-5.6M33.2 72.8l5.6-5.6"></path>
+    <path d="M60 30v22l14 8"></path>
+    <circle cx="60" cy="46" r="2.4" class="lost-dot"></circle>
+  </svg>
   <h1>页面不存在</h1>
   <p>这个地址上没有东西。也许是链接写错了，也许是那篇文章还没写出来。</p>
   <div class="hero-actions">
